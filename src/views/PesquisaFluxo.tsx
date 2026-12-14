@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { supabase, getMatchingSubcanais } from '../services/supabase';
+import { enqueuePendingSurvey, getCatalog, listPendingSurveys, replacePendingSurveys, saveCatalog } from '../services/offlineDb';
 import { ThemeToggle } from '../components/ThemeToggle';
 import { InstallPwaButton } from '../components/InstallPwaButton';
 import { 
@@ -49,6 +50,8 @@ export const PesquisaFluxo: React.FC = () => {
 
   // Tab control
   const [activeSubTab, setActiveSubTab] = useState<'nova' | 'historico' | 'pendentes'>('nova');
+  const [motionDir, setMotionDir] = useState<'forward' | 'back'>('forward');
+  const screenClass = motionDir === 'back' ? 'screen-back' : 'screen-forward';
 
   // Offline & Pending State
   const [pendingCount, setPendingCount] = useState(0);
@@ -74,10 +77,9 @@ export const PesquisaFluxo: React.FC = () => {
   const [selectedSurveyDetails, setSelectedSurveyDetails] = useState<any | null>(null);
 
   // Load local pending surveys
-  const loadPendingSurveys = () => {
+  const loadPendingSurveys = async () => {
     try {
-      const existing = localStorage.getItem('pending_pesquisas');
-      const list = existing ? JSON.parse(existing) : [];
+      const list = await listPendingSurveys();
       setPendingList(list);
       setPendingCount(list.length);
     } catch (e) {
@@ -85,16 +87,15 @@ export const PesquisaFluxo: React.FC = () => {
     }
   };
 
-  const savePendingSurveyLocally = (surveyData: any) => {
+  const savePendingSurveyLocally = async (surveyData: any) => {
     try {
-      const existing = localStorage.getItem('pending_pesquisas');
-      const pendingList = existing ? JSON.parse(existing) : [];
-      pendingList.push(surveyData);
-      localStorage.setItem('pending_pesquisas', JSON.stringify(pendingList));
-      setPendingCount(pendingList.length);
-      setPendingList(pendingList);
+      const list = await enqueuePendingSurvey(surveyData);
+      setPendingCount(list.length);
+      setPendingList(list);
+      return true;
     } catch (err) {
       console.error('Error saving pending survey locally:', err);
+      return false;
     }
   };
 
@@ -146,7 +147,7 @@ export const PesquisaFluxo: React.FC = () => {
         }
       }
 
-      localStorage.setItem('pending_pesquisas', JSON.stringify(remainingList));
+      await replacePendingSurveys(remainingList);
       setPendingList(remainingList);
       setPendingCount(remainingList.length);
 
@@ -160,7 +161,7 @@ export const PesquisaFluxo: React.FC = () => {
 
   const syncPendingSurveys = async () => {
     if (isSyncingRef.current) return;
-    const list = JSON.parse(localStorage.getItem('pending_pesquisas') || '[]');
+    const list = await listPendingSurveys();
     if (list.length === 0) return;
 
     if (!navigator.onLine) {
@@ -216,7 +217,7 @@ export const PesquisaFluxo: React.FC = () => {
         }
       }
 
-      localStorage.setItem('pending_pesquisas', JSON.stringify(remainingList));
+      await replacePendingSurveys(remainingList);
       setPendingList(remainingList);
       setPendingCount(remainingList.length);
 
@@ -236,14 +237,16 @@ export const PesquisaFluxo: React.FC = () => {
   // Load static lists on component mount with caching
   useEffect(() => {
     const loadStaticData = async () => {
-      // 1. Try to load from localStorage first
+      // 1. Try to load from IndexedDB first
       try {
-        const cachedFamilias = localStorage.getItem('cached_familias');
-        const cachedMarcas = localStorage.getItem('cached_marcas');
-        const cachedProdutos = localStorage.getItem('cached_produtos');
-        if (cachedFamilias) setFamilias(JSON.parse(cachedFamilias));
-        if (cachedMarcas) setMarcas(JSON.parse(cachedMarcas));
-        if (cachedProdutos) setProdutos(JSON.parse(cachedProdutos));
+        const [cachedFamilias, cachedMarcas, cachedProdutos] = await Promise.all([
+          getCatalog('familias'),
+          getCatalog('marcas'),
+          getCatalog('produtos'),
+        ]);
+        if (cachedFamilias) setFamilias(cachedFamilias);
+        if (cachedMarcas) setMarcas(cachedMarcas);
+        if (cachedProdutos) setProdutos(cachedProdutos);
       } catch (e) {
         console.error('Error parsing cached static data:', e);
       }
@@ -268,18 +271,18 @@ export const PesquisaFluxo: React.FC = () => {
         
         if (!fRes.error && fRes.data) {
           setFamilias(fRes.data);
-          localStorage.setItem('cached_familias', JSON.stringify(fRes.data));
+          await saveCatalog('familias', fRes.data);
         }
         if (!mRes.error && mRes.data) {
           setMarcas(mRes.data);
-          localStorage.setItem('cached_marcas', JSON.stringify(mRes.data));
+          await saveCatalog('marcas', mRes.data);
         }
         if (!pRes.error && pRes.data) {
           setProdutos(pRes.data);
-          localStorage.setItem('cached_produtos', JSON.stringify(pRes.data));
+          await saveCatalog('produtos', pRes.data);
         }
         if (!cRes.error && cRes.data) {
-          localStorage.setItem('cached_clientes', JSON.stringify(cRes.data));
+          await saveCatalog('clientes', cRes.data);
         }
       } catch (err) {
         console.error('Error loading fresh static data:', err);
@@ -288,13 +291,10 @@ export const PesquisaFluxo: React.FC = () => {
     loadStaticData();
 
     // Event listener for online status to auto-sync
-    const handleOnline = () => {
-      const existing = localStorage.getItem('pending_pesquisas');
-      if (existing) {
-        const list = JSON.parse(existing);
-        if (list.length > 0) {
-          syncPendingSurveysSilently(list);
-        }
+    const handleOnline = async () => {
+      const list = await listPendingSurveys();
+      if (list.length > 0) {
+        syncPendingSurveysSilently(list);
       }
     };
 
@@ -302,15 +302,12 @@ export const PesquisaFluxo: React.FC = () => {
 
     // Polling fallback: check connection and sync every 15 seconds
     const interval = setInterval(() => {
-      if (navigator.onLine) {
-        const existing = localStorage.getItem('pending_pesquisas');
-        if (existing) {
-          const list = JSON.parse(existing);
-          if (list.length > 0) {
-            syncPendingSurveysSilently(list);
-          }
+      if (!navigator.onLine) return;
+      void listPendingSurveys().then((list) => {
+        if (list.length > 0) {
+          syncPendingSurveysSilently(list);
         }
-      }
+      });
     }, 15000);
 
     return () => {
@@ -332,28 +329,26 @@ export const PesquisaFluxo: React.FC = () => {
     }
 
     const delayDebounceFn = setTimeout(async () => {
-      const searchLocalCache = () => {
+      const searchLocalCache = async () => {
         try {
-          const cached = localStorage.getItem('cached_clientes');
-          if (cached) {
-            const list: Cliente[] = JSON.parse(cached);
-            const lowerSearch = searchVal.toLowerCase();
-            const subcanais = profile?.canal ? getMatchingSubcanais(profile.canal) : [];
-            const filtered = list.filter(c => 
-              c.ativo && 
-              (!profile?.canal || subcanais.some(sc => sc.toLowerCase() === (c.subcanal || '').toLowerCase())) &&
-              (c.nome_cliente.toLowerCase().includes(lowerSearch) || 
-               c.codigo_cliente.toLowerCase().includes(lowerSearch))
-            ).slice(0, 10);
-            setSuggestions(filtered);
-          }
+          const list = await getCatalog<Cliente>('clientes');
+          if (!list) return;
+          const lowerSearch = searchVal.toLowerCase();
+          const subcanais = profile?.canal ? getMatchingSubcanais(profile.canal) : [];
+          const filtered = list.filter(c => 
+            c.ativo && 
+            (!profile?.canal || subcanais.some(sc => sc.toLowerCase() === (c.subcanal || '').toLowerCase())) &&
+            (c.nome_cliente.toLowerCase().includes(lowerSearch) || 
+             c.codigo_cliente.toLowerCase().includes(lowerSearch))
+          ).slice(0, 10);
+          setSuggestions(filtered);
         } catch (e) {
           console.error('Error filtering suggestions offline:', e);
         }
       };
 
       if (!navigator.onLine) {
-        searchLocalCache();
+        await searchLocalCache();
         return;
       }
 
@@ -459,6 +454,7 @@ export const PesquisaFluxo: React.FC = () => {
     
     // Fetch GPS coordinates eagerly when starting survey
     captureGps();
+    setMotionDir('forward');
     setPhase('pesquisando');
     setSurveyStep(1);
     setBasket([]);
@@ -533,14 +529,13 @@ export const PesquisaFluxo: React.FC = () => {
       return;
     }
 
-    const searchLocalCache = () => {
+    const searchLocalCache = async () => {
       try {
-        const cached = localStorage.getItem('cached_clientes');
-        if (!cached) {
+        const list = await getCatalog<Cliente>('clientes');
+        if (!list) {
           setSearchError('Cliente não encontrado e sem cache local disponível.');
           return false;
         }
-        const list: Cliente[] = JSON.parse(cached);
         const subcanais = profile?.canal ? getMatchingSubcanais(profile.canal) : [];
         // Try exact code first
         let matches = list.filter(c => c.ativo && (!profile?.canal || subcanais.some(sc => sc.toLowerCase() === (c.subcanal || '').toLowerCase())) && c.codigo_cliente.toUpperCase() === code);
@@ -571,7 +566,7 @@ export const PesquisaFluxo: React.FC = () => {
     };
 
     if (!navigator.onLine) {
-      searchLocalCache();
+      await searchLocalCache();
       return;
     }
 
@@ -602,7 +597,7 @@ export const PesquisaFluxo: React.FC = () => {
       }
 
       if (!data || data.length === 0) {
-        if (!searchLocalCache()) {
+        if (!(await searchLocalCache())) {
           setSearchError('Cliente não encontrado.');
         }
         return;
@@ -625,7 +620,7 @@ export const PesquisaFluxo: React.FC = () => {
       }
     } catch (err: any) {
       console.warn('Search failed, trying local cache:', err);
-      if (!searchLocalCache()) {
+      if (!(await searchLocalCache())) {
         setSearchError(`Erro na busca: ${err.message || err}`);
       }
     } finally {
@@ -636,12 +631,14 @@ export const PesquisaFluxo: React.FC = () => {
   // Step 1: Select Family
   const handleSelectFamilia = (fam: any) => {
     setSelectedFamilia(fam);
+    setMotionDir('forward');
     setSurveyStep(2);
   };
 
   // Step 2: Select Brand
   const handleSelectMarca = (mrc: any) => {
     setSelectedMarca(mrc);
+    setMotionDir('forward');
     setSurveyStep(3);
   };
 
@@ -746,6 +743,7 @@ export const PesquisaFluxo: React.FC = () => {
     setObservacao('');
     
     // Go back to step 1 to select next item
+    setMotionDir('back');
     setSurveyStep(1);
   };
 
@@ -790,7 +788,12 @@ export const PesquisaFluxo: React.FC = () => {
 
     // If offline, save locally
     if (!navigator.onLine) {
-      savePendingSurveyLocally(surveyPayload);
+      const saved = await savePendingSurveyLocally(surveyPayload);
+      if (!saved) {
+        alert('Não foi possível salvar a pesquisa neste aparelho. Tente novamente.');
+        return;
+      }
+      setMotionDir('forward');
       setPhase('sucesso');
       setOfflineSuccess(true);
       return;
@@ -834,11 +837,17 @@ export const PesquisaFluxo: React.FC = () => {
       if (iError) throw iError;
 
       setOfflineSuccess(false);
+      setMotionDir('forward');
       setPhase('sucesso');
     } catch (err: any) {
       console.warn('Falha ao enviar para o servidor, salvando offline como backup:', err);
-      savePendingSurveyLocally(surveyPayload);
+      const saved = await savePendingSurveyLocally(surveyPayload);
+      if (!saved) {
+        alert('Não foi possível enviar nem salvar a pesquisa neste aparelho. Tente novamente.');
+        return;
+      }
       setOfflineSuccess(true);
+      setMotionDir('forward');
       setPhase('sucesso');
     } finally {
       setLoadingSubmit(false);
@@ -855,6 +864,7 @@ export const PesquisaFluxo: React.FC = () => {
     setBasket([]);
     setGpsData({ latitude: null, longitude: null, precisao: null });
     setGpsStatusMsg(null);
+    setMotionDir('back');
     setPhase('buscar_cliente');
   };
 
@@ -900,6 +910,9 @@ export const PesquisaFluxo: React.FC = () => {
 
   return (
     <div className="app-container animate-fade" style={{ position: 'relative', overflowX: 'hidden' }}>
+      {(loadingSubmit || isSyncing) && (
+        <div className="sending-bar" role="status" aria-live="polite" aria-label={syncStatus || 'Enviando dados'} />
+      )}
       
       {/* Background decoration blobs */}
       <div style={{
@@ -1003,7 +1016,7 @@ export const PesquisaFluxo: React.FC = () => {
         }}
       >
         <button
-          onClick={() => setActiveSubTab('nova')}
+          onClick={() => { setMotionDir('back'); setActiveSubTab('nova'); }}
           style={{
             flex: 1,
             padding: '10px 4px',
@@ -1016,13 +1029,14 @@ export const PesquisaFluxo: React.FC = () => {
             backgroundColor: activeSubTab === 'nova' ? 'var(--primary)' : 'transparent',
             color: activeSubTab === 'nova' ? '#ffffff' : 'var(--text-secondary)',
             boxShadow: activeSubTab === 'nova' ? '0 4px 12px rgba(16, 185, 129, 0.25)' : 'none',
-            transition: 'all var(--transition-normal)'
+            transition: 'background-color 180ms ease, color 180ms ease, box-shadow 180ms ease'
           }}
         >
           Nova Pesquisa
         </button>
         <button
           onClick={() => {
+            setMotionDir(activeSubTab === 'pendentes' ? 'back' : 'forward');
             setActiveSubTab('historico');
             loadHistory();
           }}
@@ -1038,13 +1052,14 @@ export const PesquisaFluxo: React.FC = () => {
             backgroundColor: activeSubTab === 'historico' ? 'var(--primary)' : 'transparent',
             color: activeSubTab === 'historico' ? '#ffffff' : 'var(--text-secondary)',
             boxShadow: activeSubTab === 'historico' ? '0 4px 12px rgba(16, 185, 129, 0.25)' : 'none',
-            transition: 'all var(--transition-normal)'
+            transition: 'background-color 180ms ease, color 180ms ease, box-shadow 180ms ease'
           }}
         >
           Histórico
         </button>
         <button
           onClick={() => {
+            setMotionDir('forward');
             setActiveSubTab('pendentes');
             loadPendingSurveys();
           }}
@@ -1060,7 +1075,7 @@ export const PesquisaFluxo: React.FC = () => {
             backgroundColor: activeSubTab === 'pendentes' ? 'var(--primary)' : 'transparent',
             color: activeSubTab === 'pendentes' ? '#ffffff' : 'var(--text-secondary)',
             boxShadow: activeSubTab === 'pendentes' ? '0 4px 12px rgba(16, 185, 129, 0.25)' : 'none',
-            transition: 'all var(--transition-normal)',
+            transition: 'background-color 180ms ease, color 180ms ease, box-shadow 180ms ease',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
@@ -1090,7 +1105,7 @@ export const PesquisaFluxo: React.FC = () => {
         <div style={{ position: 'relative', zIndex: 5 }}>
           {/* PHASE 1: SEARCH CUSTOMER */}
           {phase === 'buscar_cliente' && (
-            <div className="animate-fade">
+            <div key="buscar" className={screenClass}>
               <div className="card" style={{ padding: '24px' }}>
                 <h3 style={{ fontSize: '1.15rem', marginBottom: '16px', fontWeight: '700' }}>Localizar Cliente</h3>
                 <form onSubmit={handleSearchClient} style={{ display: 'flex', gap: '10px' }}>
@@ -1274,7 +1289,7 @@ export const PesquisaFluxo: React.FC = () => {
 
           {/* PHASE 2: FILL RESEARCH */}
           {phase === 'pesquisando' && clientFound && (
-            <div className="animate-fade" style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
               
               {/* Client Header Info Banner */}
               <div 
@@ -1338,7 +1353,7 @@ export const PesquisaFluxo: React.FC = () => {
 
               {/* STEP 1: SELECT FAMILY */}
               {surveyStep === 1 && (
-                <div className="animate-fade">
+                <div key="passo-1" className={screenClass}>
                   <h3 style={{ fontSize: '1.1rem', marginBottom: '14px', textAlign: 'center', fontWeight: '700' }}>Passo 1: Escolha a Família</h3>
                   {familias.length === 0 ? (
                     <div className="card text-center py-4 text-secondary">Nenhuma família cadastrada.</div>
@@ -1368,7 +1383,7 @@ export const PesquisaFluxo: React.FC = () => {
 
               {/* STEP 2: SELECT BRAND */}
               {surveyStep === 2 && (
-                <div className="animate-fade">
+                <div key="passo-2" className={screenClass}>
                   <h3 style={{ fontSize: '1.1rem', marginBottom: '4px', textAlign: 'center', fontWeight: '700' }}>Passo 2: Escolha a Marca</h3>
                   <p className="text-center text-xs text-secondary mb-4" style={{ fontWeight: '500' }}>
                     Família selecionada: <span className="font-bold text-primary-color">{selectedFamilia?.nome}</span>
@@ -1398,7 +1413,7 @@ export const PesquisaFluxo: React.FC = () => {
                           </span>
                         </button>
                       ))}
-                      <button onClick={() => setSurveyStep(1)} className="btn btn-text text-center mt-4" style={{ fontWeight: '700' }}>
+                      <button onClick={() => { setMotionDir('back'); setSurveyStep(1); }} className="btn btn-text text-center mt-4" style={{ fontWeight: '700' }}>
                         Voltar para Famílias
                       </button>
                     </div>
@@ -1408,7 +1423,7 @@ export const PesquisaFluxo: React.FC = () => {
 
               {/* STEP 3: SELECT PRODUCT & VALUES */}
               {surveyStep === 3 && (
-                <div className="card animate-fade" style={{ padding: '24px' }}>
+                <div key="passo-3" className={`card ${screenClass}`} style={{ padding: '24px' }}>
                   <h3 style={{ fontSize: '1.1rem', marginBottom: '2px', textAlign: 'center', fontWeight: '700' }}>Passo 3: Dados do Produto</h3>
                   <p className="text-center text-xs text-secondary mb-4" style={{ fontWeight: '600' }}>
                     {selectedFamilia?.nome} · <span className="text-primary-color">{selectedMarca?.nome}</span>
@@ -1417,7 +1432,7 @@ export const PesquisaFluxo: React.FC = () => {
                   {filteredProducts.length === 0 ? (
                     <div style={{ textAlign: 'center', padding: '16px' }}>
                       <p className="text-secondary text-sm mb-4">Nenhum produto cadastrado para esta seleção.</p>
-                      <button type="button" onClick={() => setSurveyStep(2)} className="btn btn-secondary">
+                      <button type="button" onClick={() => { setMotionDir('back'); setSurveyStep(2); }} className="btn btn-secondary">
                         Voltar para Marcas
                       </button>
                     </div>
@@ -1552,7 +1567,7 @@ export const PesquisaFluxo: React.FC = () => {
                       </div>
 
                       <div className="grid-2" style={{ marginTop: '10px' }}>
-                        <button type="button" onClick={() => setSurveyStep(2)} className="btn btn-secondary">
+                        <button type="button" onClick={() => { setMotionDir('back'); setSurveyStep(2); }} className="btn btn-secondary">
                           Voltar
                         </button>
                         <button type="submit" className="btn btn-primary" style={{ boxShadow: 'var(--shadow-glow)' }}>
@@ -1637,7 +1652,7 @@ export const PesquisaFluxo: React.FC = () => {
           {/* PHASE 3: SUCCESS BUBBLE */}
           {phase === 'sucesso' && (
             <div 
-              className="card text-center animate-fade" 
+              className={`card text-center ${screenClass}`} 
               style={{ 
                 padding: '36px 20px', 
                 display: 'flex', 
@@ -1689,11 +1704,11 @@ export const PesquisaFluxo: React.FC = () => {
       {activeSubTab === 'historico' && (
         <div style={{ position: 'relative', zIndex: 5 }}>
           {selectedSurveyDetails ? (
-            <div className="animate-fade">
+            <div key="historico-detalhe" className={screenClass}>
               {/* Details Header */}
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '18px' }}>
                 <button 
-                  onClick={() => setSelectedSurveyDetails(null)} 
+                  onClick={() => { setMotionDir('back'); setSelectedSurveyDetails(null); }} 
                   className="btn btn-secondary" 
                   style={{ width: 'auto', minHeight: 'auto', padding: '8px 16px', fontSize: '0.85rem', fontWeight: '700', borderRadius: 'var(--border-radius-full)' }}
                 >
@@ -1816,7 +1831,7 @@ export const PesquisaFluxo: React.FC = () => {
               </div>
             </div>
           ) : (
-            <div className="animate-fade">
+            <div key="historico-lista" className={screenClass}>
               {/* Filters Card */}
               <div className="card" style={{ padding: '20px' }}>
                 <h3 style={{ fontSize: '1.05rem', marginBottom: '14px', fontWeight: '700' }}>Filtro de Período</h3>
@@ -1879,7 +1894,7 @@ export const PesquisaFluxo: React.FC = () => {
                   {historyList.map((survey) => (
                     <div
                       key={survey.id}
-                      onClick={() => setSelectedSurveyDetails(survey)}
+                      onClick={() => { setMotionDir('forward'); setSelectedSurveyDetails(survey); }}
                       className="card card-interactive animate-fade"
                       style={{ 
                         marginBottom: 0, 
@@ -1938,7 +1953,7 @@ export const PesquisaFluxo: React.FC = () => {
       )}
 
       {activeSubTab === 'pendentes' && (
-        <div className="animate-fade" style={{ display: 'flex', flexDirection: 'column', gap: '16px', position: 'relative', zIndex: 5 }}>
+        <div className={screenClass} style={{ display: 'flex', flexDirection: 'column', gap: '16px', position: 'relative', zIndex: 5 }}>
           <div className="card" style={{ padding: '20px' }}>
             <h3 style={{ fontSize: '1.1rem', marginBottom: '8px', fontWeight: '700' }}>Pesquisas Pendentes</h3>
             <p className="text-secondary text-xs" style={{ marginBottom: '18px', lineHeight: '1.5', fontWeight: '500' }}>
