@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { Lock, User, AlertCircle } from 'lucide-react';
 import { ThemeToggle } from '../components/ThemeToggle';
+import { InstallPwaButton } from '../components/InstallPwaButton';
 
 export const Login: React.FC = () => {
   const { signIn } = useAuth();
@@ -218,6 +219,7 @@ export const Login: React.FC = () => {
                 </>
               ) : 'Entrar'}
             </button>
+            <InstallPwaButton variant="block" />
           </form>
         </div>
 

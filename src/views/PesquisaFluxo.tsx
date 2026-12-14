@@ -1,7 +1,8 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useAuth } from '../context/AuthContext';
-import { supabase } from '../services/supabase';
+import { supabase, getMatchingSubcanais } from '../services/supabase';
 import { ThemeToggle } from '../components/ThemeToggle';
+import { InstallPwaButton } from '../components/InstallPwaButton';
 import { 
   Search, ShieldAlert, Trash2, 
   MapPin, CheckCircle2, RefreshCw, ShoppingCart, LogOut, KeyRound
@@ -252,11 +253,17 @@ export const PesquisaFluxo: React.FC = () => {
 
       // 2. Fetch fresh online data and save to cache
       try {
+        let clientQuery = supabase.from('clientes').select('*').eq('ativo', true);
+        if (profile?.canal) {
+          const subcanais = getMatchingSubcanais(profile.canal);
+          clientQuery = clientQuery.in('subcanal', subcanais);
+        }
+
         const [fRes, mRes, pRes, cRes] = await Promise.all([
           supabase.from('familias').select('*').order('nome'),
           supabase.from('marcas').select('*').order('nome'),
           supabase.from('produtos').select('*').eq('ativo', true).order('nome'),
-          supabase.from('clientes').select('*').eq('ativo', true).order('nome_cliente')
+          clientQuery.order('nome_cliente')
         ]);
         
         if (!fRes.error && fRes.data) {
@@ -331,8 +338,10 @@ export const PesquisaFluxo: React.FC = () => {
           if (cached) {
             const list: Cliente[] = JSON.parse(cached);
             const lowerSearch = searchVal.toLowerCase();
+            const subcanais = profile?.canal ? getMatchingSubcanais(profile.canal) : [];
             const filtered = list.filter(c => 
               c.ativo && 
+              (!profile?.canal || subcanais.some(sc => sc.toLowerCase() === (c.subcanal || '').toLowerCase())) &&
               (c.nome_cliente.toLowerCase().includes(lowerSearch) || 
                c.codigo_cliente.toLowerCase().includes(lowerSearch))
             ).slice(0, 10);
@@ -349,10 +358,17 @@ export const PesquisaFluxo: React.FC = () => {
       }
 
       try {
-        const { data, error } = await supabase
+        let query = supabase
           .from('clientes')
           .select('*')
-          .eq('ativo', true)
+          .eq('ativo', true);
+
+        if (profile?.canal) {
+          const subcanais = getMatchingSubcanais(profile.canal);
+          query = query.in('subcanal', subcanais);
+        }
+
+        const { data, error } = await query
           .or(`nome_cliente.ilike.%${searchVal}%,codigo_cliente.ilike.%${searchVal}%`)
           .limit(10);
 
@@ -525,12 +541,13 @@ export const PesquisaFluxo: React.FC = () => {
           return false;
         }
         const list: Cliente[] = JSON.parse(cached);
+        const subcanais = profile?.canal ? getMatchingSubcanais(profile.canal) : [];
         // Try exact code first
-        let matches = list.filter(c => c.ativo && c.codigo_cliente.toUpperCase() === code);
+        let matches = list.filter(c => c.ativo && (!profile?.canal || subcanais.some(sc => sc.toLowerCase() === (c.subcanal || '').toLowerCase())) && c.codigo_cliente.toUpperCase() === code);
         if (matches.length === 0) {
           // Try partial name match
           const lowerTerm = term.toLowerCase();
-          matches = list.filter(c => c.ativo && c.nome_cliente.toLowerCase().includes(lowerTerm));
+          matches = list.filter(c => c.ativo && (!profile?.canal || subcanais.some(sc => sc.toLowerCase() === (c.subcanal || '').toLowerCase())) && c.nome_cliente.toLowerCase().includes(lowerTerm));
         }
 
         if (matches.length === 0) {
@@ -561,18 +578,23 @@ export const PesquisaFluxo: React.FC = () => {
     try {
       setIsSearching(true);
       // Try search by exact code first
-      let { data, error } = await supabase
-        .from('clientes')
-        .select('*')
-        .eq('codigo_cliente', code);
+      let codeQuery = supabase.from('clientes').select('*');
+      if (profile?.canal) {
+        const subcanais = getMatchingSubcanais(profile.canal);
+        codeQuery = codeQuery.in('subcanal', subcanais);
+      }
+      let { data, error } = await codeQuery.eq('codigo_cliente', code);
 
       if (error) throw error;
 
       // Fallback: search by name
       if (!data || data.length === 0) {
-        const { data: nameData, error: nameError } = await supabase
-          .from('clientes')
-          .select('*')
+        let nameQuery = supabase.from('clientes').select('*');
+        if (profile?.canal) {
+          const subcanais = getMatchingSubcanais(profile.canal);
+          nameQuery = nameQuery.in('subcanal', subcanais);
+        }
+        const { data: nameData, error: nameError } = await nameQuery
           .ilike('nome_cliente', `%${term}%`);
 
         if (nameError) throw nameError;
@@ -920,11 +942,12 @@ export const PesquisaFluxo: React.FC = () => {
             <img src="/img/Logo Guaracamp.png" alt="Logo" style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain' }} />
           </div>
           <div>
-            <span className="badge badge-vendedor" style={{ marginBottom: '2px', fontSize: '0.65rem', padding: '1px 6px' }}>Campo</span>
+            <span className="badge badge-vendedor" style={{ marginBottom: '2px', fontSize: '0.65rem', padding: '1px 6px' }}>Vendedor</span>
             <h2 style={{ fontSize: '0.95rem', fontWeight: '700', lineHeight: 1.2 }}>{profile?.nome}</h2>
           </div>
         </div>
         <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+          <InstallPwaButton />
           <ThemeToggle />
           <button 
             onClick={() => setShowPasswordModal(true)} 

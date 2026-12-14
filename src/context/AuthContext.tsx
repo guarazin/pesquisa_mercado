@@ -10,6 +10,8 @@ export interface UserProfile {
   nome: string;
   regra: UserRole;
   created_at: string;
+  canal?: string | null;
+  gerente_id?: string | null;
 }
 
 interface AuthContextType {
@@ -30,6 +32,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   // Fetch the profile for a given user ID
   const fetchProfile = async (userId: string): Promise<UserProfile | null> => {
+    console.log(`[AuthContext] fetchProfile started for userId: ${userId}`);
     try {
       const { data, error } = await supabase
         .from('perfis')
@@ -38,12 +41,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         .single();
 
       if (error) {
-        console.error('Error fetching profile:', error);
+        console.error('[AuthContext] Error fetching profile:', error);
         return null;
       }
+      console.log('[AuthContext] Profile fetched successfully:', data);
       return data as UserProfile;
     } catch (err) {
-      console.error('Unexpected error fetching profile:', err);
+      console.error('[AuthContext] Unexpected error fetching profile:', err);
       return null;
     }
   };
@@ -56,42 +60,90 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   useEffect(() => {
+    let active = true;
+    console.log('[AuthContext] Initializing auth provider...');
+
+    // Safety timeout: if loading is still true after 5s, force it to false to prevent infinite hanging
+    const safetyTimeout = setTimeout(() => {
+      if (active && loading) {
+        console.warn('[AuthContext] Initialization took longer than 5 seconds. Forcing loading to false.');
+        setLoading(false);
+      }
+    }, 5000);
+
     // 1. Get initial session
     const getInitialSession = async () => {
+      console.log('[AuthContext] Fetching initial session...');
       try {
         const { data: { session } } = await supabase.auth.getSession();
-        if (session) {
-          setUser(session.user);
-          const prof = await fetchProfile(session.user.id);
-          setProfile(prof);
+        console.log('[AuthContext] Initial session retrieved:', session ? `User ID: ${session.user.id}` : 'No session');
+        
+        if (active) {
+          if (session) {
+            setUser(session.user);
+            const prof = await fetchProfile(session.user.id);
+            setProfile(prof);
+          } else {
+            setUser(null);
+            setProfile(null);
+          }
         }
       } catch (err) {
-        console.error('Error getting initial session:', err);
+        console.error('[AuthContext] Error getting initial session:', err);
       } finally {
-        setLoading(false);
+        if (active) {
+          console.log('[AuthContext] Finished getInitialSession, setting loading to false');
+          setLoading(false);
+        }
       }
     };
 
     getInitialSession();
 
     // 2. Listen for auth changes
-    const { data: { subscription } } = supabase.auth.onAuthStateChange(
-      async (_event, session) => {
-        setLoading(true);
-        if (session) {
-          setUser(session.user);
-          const prof = await fetchProfile(session.user.id);
-          setProfile(prof);
-        } else {
-          setUser(null);
-          setProfile(null);
+    let subscription: any = null;
+    try {
+      console.log('[AuthContext] Setting up onAuthStateChange listener...');
+      const res = supabase.auth.onAuthStateChange(
+        async (event, session) => {
+          console.log(`[AuthContext] onAuthStateChange event fired: ${event}`, session ? `User ID: ${session.user.id}` : 'No session');
+          if (!active) return;
+          
+          try {
+            setLoading(true);
+            if (session) {
+              setUser(session.user);
+              const prof = await fetchProfile(session.user.id);
+              setProfile(prof);
+            } else {
+              setUser(null);
+              setProfile(null);
+            }
+          } catch (err) {
+            console.error('[AuthContext] Error in onAuthStateChange callback:', err);
+          } finally {
+            if (active) {
+              console.log('[AuthContext] Finished onAuthStateChange callback, setting loading to false');
+              setLoading(false);
+            }
+          }
         }
+      );
+      subscription = res.data?.subscription;
+    } catch (err) {
+      console.error('[AuthContext] Error registering onAuthStateChange listener:', err);
+      if (active) {
         setLoading(false);
       }
-    );
+    }
 
     return () => {
-      subscription.unsubscribe();
+      console.log('[AuthContext] Cleaning up auth provider...');
+      active = false;
+      clearTimeout(safetyTimeout);
+      if (subscription) {
+        subscription.unsubscribe();
+      }
     };
   }, []);
 

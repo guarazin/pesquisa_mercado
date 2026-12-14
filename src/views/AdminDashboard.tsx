@@ -1,8 +1,9 @@
 import React, { useState, useEffect } from 'react';
 import { useAuth, type UserRole } from '../context/AuthContext';
-import { supabase } from '../services/supabase';
+import { supabase, SELLER_CHANNELS, getMatchingSubcanais } from '../services/supabase';
 import * as XLSX from 'xlsx';
 import { ThemeToggle } from '../components/ThemeToggle';
+import { InstallPwaButton } from '../components/InstallPwaButton';
 import { 
   Users, Building, FolderKanban, Tag, ShoppingBag, 
   Plus, LogOut, Search, Check, AlertCircle, RefreshCw, FileSpreadsheet, Edit2, Trash2,
@@ -36,6 +37,8 @@ export const AdminDashboard: React.FC = () => {
   const [userUsername, setUserUsername] = useState('');
   const [userPassword, setUserPassword] = useState('');
   const [userRegra, setUserRegra] = useState<UserRole>('Vendedor');
+  const [userCanal, setUserCanal] = useState('');
+  const [userGerenteId, setUserGerenteId] = useState('');
 
   // Cliente Form
   const [cliCodigo, setCliCodigo] = useState('');
@@ -65,6 +68,8 @@ export const AdminDashboard: React.FC = () => {
   const [editField3, setEditField3] = useState('');
   const [editField4, setEditField4] = useState('');
   const [editCheck, setEditCheck] = useState(false);
+  const [editUserCanal, setEditUserCanal] = useState('');
+  const [editUserGerenteId, setEditUserGerenteId] = useState('');
 
   // --- MODULO 2: NEW STATES ---
   // Client Details CRM Modal states
@@ -163,7 +168,11 @@ export const AdminDashboard: React.FC = () => {
   // --- LOAD DATA FUNCTIONS ---
   const loadUsers = async () => {
     setLoading(true);
-    const { data, error } = await supabase.from('perfis').select('*').order('nome');
+    let query = supabase.from('perfis').select('*');
+    if (profile?.regra === 'Gerente') {
+      query = query.eq('gerente_id', profile.id);
+    }
+    const { data, error } = await query.order('nome');
     if (!error && data) setUsersList(data);
     setLoading(false);
   };
@@ -172,6 +181,26 @@ export const AdminDashboard: React.FC = () => {
     setLoading(true);
     try {
       let query = supabase.from('clientes').select('*');
+      
+      if (profile?.regra === 'Gerente') {
+        // Fetch channels of their vendedores
+        const { data: teamData } = await supabase
+          .from('perfis')
+          .select('canal')
+          .eq('gerente_id', profile.id)
+          .not('canal', 'is', null);
+        
+        const teamChannels = Array.from(new Set((teamData || []).map(u => u.canal).filter(Boolean)));
+        if (teamChannels.length > 0) {
+          // Map team channels to their corresponding subchannels
+          const teamSubchannels = teamChannels.flatMap(c => getMatchingSubcanais(c));
+          query = query.in('subcanal', teamSubchannels);
+        } else {
+          setClientesList([]);
+          setLoading(false);
+          return;
+        }
+      }
       
       if (searchVal && searchVal.trim() !== '') {
         const term = searchVal.trim();
@@ -217,18 +246,33 @@ export const AdminDashboard: React.FC = () => {
   const loadPesquisas = async () => {
     setLoadingPesquisas(true);
     try {
-      const { data, error } = await supabase
-        .from('pesquisas')
-        .select(`
-          id, data_hora, latitude, longitude, gps_precisao, usuario_id, cliente_id,
-          clientes (id, nome_cliente, codigo_cliente, canal, subcanal),
-          perfis:usuario_id (id, nome, username),
-          pesquisa_itens (
-            id, produto_id, estoque, unidade_medida, preco_unidade, preco_caixa_varejo, preco_caixa_atacado, observacao,
-            produtos (id, nome, familia_id, familias:familia_id(nome), marca_id, marcas:marca_id(nome))
-          )
-        `)
-        .order('data_hora', { ascending: false });
+      let query = supabase.from('pesquisas').select(`
+        id, data_hora, latitude, longitude, gps_precisao, usuario_id, cliente_id,
+        clientes (id, nome_cliente, codigo_cliente, canal, subcanal),
+        perfis:usuario_id (id, nome, username),
+        pesquisa_itens (
+          id, produto_id, estoque, unidade_medida, preco_unidade, preco_caixa_varejo, preco_caixa_atacado, observacao,
+          produtos (id, nome, familia_id, familias:familia_id(nome), marca_id, marcas:marca_id(nome))
+        )
+      `);
+
+      if (profile?.regra === 'Gerente') {
+        const { data: teamData } = await supabase
+          .from('perfis')
+          .select('id')
+          .eq('gerente_id', profile.id);
+        
+        const teamIds = (teamData || []).map(u => u.id);
+        if (teamIds.length > 0) {
+          query = query.in('usuario_id', teamIds);
+        } else {
+          setPesquisasList([]);
+          setLoadingPesquisas(false);
+          return;
+        }
+      }
+
+      const { data, error } = await query.order('data_hora', { ascending: false });
 
       if (error) throw error;
       setPesquisasList(data || []);
@@ -395,11 +439,14 @@ export const AdminDashboard: React.FC = () => {
     try {
       setLoading(true);
       
+      const targetUsername = userUsername.trim().toLowerCase();
       const { error } = await supabase.rpc('criar_usuario', {
-        p_username: userUsername.trim().toLowerCase(),
+        p_username: targetUsername,
         p_password: userPassword,
         p_nome: userNome.trim(),
-        p_regra: userRegra
+        p_regra: userRegra,
+        p_canal: userRegra === 'Vendedor' ? (userCanal.trim() || null) : null,
+        p_gerente_id: userRegra === 'Vendedor' ? (userGerenteId || null) : null
       });
 
       if (error) {
@@ -412,6 +459,8 @@ export const AdminDashboard: React.FC = () => {
       setUserUsername('');
       setUserPassword('');
       setUserRegra('Vendedor');
+      setUserCanal('');
+      setUserGerenteId('');
       loadUsers();
     } catch (err: any) {
       triggerNotification('error', `Erro ao criar usuário: ${err.message || err}`);
@@ -563,6 +612,8 @@ export const AdminDashboard: React.FC = () => {
       setEditName(item.nome);
       setEditField2(item.regra);
       setEditField3(''); // password remains blank
+      setEditUserCanal(item.canal || '');
+      setEditUserGerenteId(item.gerente_id || '');
     } else if (type === 'clientes') {
       setEditName(item.nome_cliente);
       setEditField2(item.codigo_cliente);
@@ -594,9 +645,12 @@ export const AdminDashboard: React.FC = () => {
           p_user_id: editingItem.data.id,
           p_nome: editName.trim(),
           p_regra: editField2,
-          p_password: editField3 || null
+          p_password: editField3 || null,
+          p_canal: editField2 === 'Vendedor' ? (editUserCanal.trim() || null) : null,
+          p_gerente_id: editField2 === 'Vendedor' ? (editUserGerenteId || null) : null
         });
         if (error) throw error;
+
         triggerNotification('success', 'Usuário atualizado com sucesso!');
         loadUsers();
       } 
@@ -1145,6 +1199,7 @@ export const AdminDashboard: React.FC = () => {
 
         {/* Footer Actions inside Sidebar */}
         <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', borderTop: '1px solid var(--border-color)', paddingTop: '16px' }}>
+          <InstallPwaButton variant="block" />
           <button
             onClick={() => setShowPasswordModal(true)}
             className="btn btn-secondary"
@@ -1582,6 +1637,36 @@ export const AdminDashboard: React.FC = () => {
                   <option value="Administrador">Administrador (Acesso Total)</option>
                 </select>
               </div>
+              {userRegra === 'Vendedor' && (
+                <div className="grid-2 animate-fade" style={{ gap: '12px' }}>
+                  <div className="form-group">
+                    <label className="form-label">Canal do Vendedor</label>
+                    <select 
+                      className="input-field" 
+                      value={userCanal}
+                      onChange={e => setUserCanal(e.target.value)}
+                    >
+                      <option value="">Selecione o Canal</option>
+                      {SELLER_CHANNELS.map(c => (
+                        <option key={c} value={c}>{c}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="form-group">
+                    <label className="form-label">Gerente Responsável</label>
+                    <select 
+                      className="input-field"
+                      value={userGerenteId}
+                      onChange={e => setUserGerenteId(e.target.value)}
+                    >
+                      <option value="">Sem Gerente</option>
+                      {usersList.filter(u => u.regra === 'Gerente').map(u => (
+                        <option key={u.id} value={u.id}>{u.nome}</option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+              )}
               <button type="submit" className="btn btn-primary" disabled={loading}>
                 Salvar Acesso
               </button>
@@ -1610,33 +1695,68 @@ export const AdminDashboard: React.FC = () => {
               {filteredUsers.length === 0 ? (
                 <p className="text-muted text-sm text-center py-2">Nenhum usuário cadastrado.</p>
               ) : (
-                filteredUsers.map((u: any) => (
-                  <div key={u.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '10px', backgroundColor: 'var(--bg-tertiary)', borderRadius: 'var(--border-radius-sm)', border: '1px solid var(--border-color)' }}>
-                    <div>
-                      <div className="font-semibold text-sm">{u.nome}</div>
-                      <div className="text-xs text-secondary">Login: @{u.username}</div>
+                filteredUsers.map((u: any) => {
+                  // Mapped channels (subchannels/regions) to show as badges
+                  let displayCanais: string[] = [];
+                  if (u.regra === 'Vendedor' && u.canal) {
+                    displayCanais = [u.canal];
+                  } else if (u.regra === 'Gerente') {
+                    // Find all unique channels of the team vendedores
+                    const team = usersList.filter((x: any) => x.gerente_id === u.id);
+                    displayCanais = Array.from(new Set(team.map((x: any) => x.canal).filter(Boolean)));
+                  }
+
+                  return (
+                    <div key={u.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '10px', backgroundColor: 'var(--bg-tertiary)', borderRadius: 'var(--border-radius-sm)', border: '1px solid var(--border-color)' }}>
+                      <div>
+                        <div className="font-semibold text-sm">{u.nome}</div>
+                        <div className="text-xs text-secondary">
+                          Login: @{u.username}
+                          {u.regra === 'Vendedor' && (
+                            <>
+                              {u.canal && ` • Canal: ${u.canal}`}
+                              {u.gerente_id && ` • Gerente: ${usersList.find((g: any) => g.id === u.gerente_id)?.nome || 'Carregando...'}`}
+                            </>
+                          )}
+                        </div>
+                      </div>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                        <span className={`badge badge-${u.regra.toLowerCase()}`}>
+                          {u.regra}
+                        </span>
+                        {displayCanais.map(canal => (
+                          <span 
+                            key={canal} 
+                            className="badge" 
+                            style={{ 
+                              fontSize: '0.65rem', 
+                              padding: '2px 6px',
+                              backgroundColor: 'rgba(16, 185, 129, 0.12)',
+                              color: 'var(--primary)',
+                              border: '1px solid rgba(16, 185, 129, 0.2)'
+                            }}
+                          >
+                            {canal}
+                          </span>
+                        ))}
+                        <button 
+                          onClick={() => startEditing('usuarios', u)} 
+                          style={{ background: 'none', border: 'none', color: 'var(--primary)', cursor: 'pointer', display: 'flex', alignItems: 'center', padding: '4px' }}
+                          title="Editar"
+                        >
+                          <Edit2 size={16} />
+                        </button>
+                        <button 
+                          onClick={() => handleDeleteItem('usuarios', u.id, u.nome)} 
+                          style={{ background: 'none', border: 'none', color: 'var(--danger)', cursor: 'pointer', display: 'flex', alignItems: 'center', padding: '4px' }}
+                          title="Excluir"
+                        >
+                          <Trash2 size={16} />
+                        </button>
+                      </div>
                     </div>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                      <span className={`badge badge-${u.regra.toLowerCase()}`}>
-                        {u.regra}
-                      </span>
-                      <button 
-                        onClick={() => startEditing('usuarios', u)} 
-                        style={{ background: 'none', border: 'none', color: 'var(--primary)', cursor: 'pointer', display: 'flex', alignItems: 'center', padding: '4px' }}
-                        title="Editar"
-                      >
-                        <Edit2 size={16} />
-                      </button>
-                      <button 
-                        onClick={() => handleDeleteItem('usuarios', u.id, u.nome)} 
-                        style={{ background: 'none', border: 'none', color: 'var(--danger)', cursor: 'pointer', display: 'flex', alignItems: 'center', padding: '4px' }}
-                        title="Excluir"
-                      >
-                        <Trash2 size={16} />
-                      </button>
-                    </div>
-                  </div>
-                ))
+                  );
+                })
               )}
             </div>
           </div>
@@ -2141,6 +2261,38 @@ export const AdminDashboard: React.FC = () => {
                       <option value="Administrador">Administrador</option>
                     </select>
                   </div>
+
+                  {editField2 === 'Vendedor' && (
+                    <>
+                      <div className="form-group">
+                        <label className="form-label">Canal do Vendedor</label>
+                        <select 
+                          className="input-field" 
+                          value={editUserCanal}
+                          onChange={e => setEditUserCanal(e.target.value)}
+                        >
+                          <option value="">Selecione o Canal</option>
+                          {SELLER_CHANNELS.map(c => (
+                            <option key={c} value={c}>{c}</option>
+                          ))}
+                        </select>
+                      </div>
+                      <div className="form-group">
+                        <label className="form-label">Gerente Responsável</label>
+                        <select 
+                          className="input-field"
+                          value={editUserGerenteId}
+                          onChange={e => setEditUserGerenteId(e.target.value)}
+                        >
+                          <option value="">Sem Gerente</option>
+                          {usersList.filter(u => u.regra === 'Gerente' && u.id !== editingItem.data.id).map(u => (
+                            <option key={u.id} value={u.id}>{u.nome}</option>
+                          ))}
+                        </select>
+                      </div>
+                    </>
+                  )}
+
                   <div className="form-group">
                     <label className="form-label">Nova Senha (Opcional)</label>
                     <input type="password" className="input-field" placeholder="Deixe em branco para manter" value={editField3} onChange={e => setEditField3(e.target.value)} />
