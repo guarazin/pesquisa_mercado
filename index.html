@@ -11,6 +11,14 @@
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <meta name="apple-mobile-web-app-title" content="Guaracamp" />
     <title>Guaracamp - Pesquisa de Mercado</title>
+    <script>
+      window.__pwaPrompt = null;
+      window.addEventListener('beforeinstallprompt', function (event) {
+        event.preventDefault();
+        window.__pwaPrompt = event;
+        window.dispatchEvent(new Event('pwa-install-available'));
+      });
+    </script>
   </head>
   <body>
     <div id="root"></div>

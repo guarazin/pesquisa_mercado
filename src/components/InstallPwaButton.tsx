@@ -6,7 +6,15 @@ interface BeforeInstallPromptEvent extends Event {
   userChoice: Promise<{ outcome: 'accepted' | 'dismissed'; platform: string }>;
 }
 
+type InstallWindow = Window & {
+  __pwaPrompt?: BeforeInstallPromptEvent | null;
+};
+
 type InstallVariant = 'icon' | 'block';
+
+const installWindow = () => window as InstallWindow;
+
+const readPrompt = () => installWindow().__pwaPrompt ?? null;
 
 const isStandalone = () => {
   if (typeof window === 'undefined') return false;
@@ -24,42 +32,61 @@ const isIosDevice = () => {
 export const InstallPwaButton: React.FC<{ variant?: InstallVariant }> = ({ variant = 'icon' }) => {
   const [installed, setInstalled] = useState(isStandalone);
   const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(null);
-  const [helpOpen, setHelpOpen] = useState(false);
+  const [confirmOpen, setConfirmOpen] = useState(false);
+  const [waitingBrowser, setWaitingBrowser] = useState(false);
   const ios = isIosDevice();
 
   useEffect(() => {
-    const onPrompt = (event: Event) => {
-      event.preventDefault();
-      setDeferredPrompt(event as BeforeInstallPromptEvent);
+    const syncPrompt = () => {
+      const prompt = readPrompt();
+      if (prompt) setDeferredPrompt(prompt);
     };
     const onInstalled = () => {
+      installWindow().__pwaPrompt = null;
       setInstalled(true);
       setDeferredPrompt(null);
-      setHelpOpen(false);
+      setConfirmOpen(false);
     };
 
-    window.addEventListener('beforeinstallprompt', onPrompt);
+    syncPrompt();
+    window.addEventListener('pwa-install-available', syncPrompt);
     window.addEventListener('appinstalled', onInstalled);
     return () => {
-      window.removeEventListener('beforeinstallprompt', onPrompt);
+      window.removeEventListener('pwa-install-available', syncPrompt);
       window.removeEventListener('appinstalled', onInstalled);
     };
   }, []);
 
   if (installed) return null;
 
-  const handleClick = async () => {
-    if (!deferredPrompt) {
-      setHelpOpen(true);
-      return;
-    }
-
-    await deferredPrompt.prompt();
-    const choice = await deferredPrompt.userChoice;
+  const launchInstall = async (promptEvent: BeforeInstallPromptEvent) => {
+    setConfirmOpen(false);
+    await promptEvent.prompt();
+    const choice = await promptEvent.userChoice;
+    installWindow().__pwaPrompt = null;
     setDeferredPrompt(null);
     if (choice.outcome === 'accepted') {
       setInstalled(true);
     }
+  };
+
+  const handleClick = async () => {
+    const promptEvent = deferredPrompt || readPrompt();
+    if (promptEvent) {
+      await launchInstall(promptEvent);
+      return;
+    }
+    setWaitingBrowser(false);
+    setConfirmOpen(true);
+  };
+
+  const confirmInstall = async () => {
+    const promptEvent = deferredPrompt || readPrompt();
+    if (!promptEvent) {
+      setWaitingBrowser(true);
+      return;
+    }
+    await launchInstall(promptEvent);
   };
 
   const button = variant === 'block' ? (
@@ -113,12 +140,12 @@ export const InstallPwaButton: React.FC<{ variant?: InstallVariant }> = ({ varia
   return (
     <>
       {button}
-      {helpOpen && (
+      {confirmOpen && (
         <div
           role="dialog"
           aria-modal="true"
           aria-labelledby="pwa-install-title"
-          onClick={() => setHelpOpen(false)}
+          onClick={() => setConfirmOpen(false)}
           style={{
             position: 'fixed',
             inset: 0,
@@ -138,15 +165,18 @@ export const InstallPwaButton: React.FC<{ variant?: InstallVariant }> = ({ varia
               borderRadius: 'var(--border-radius-lg)',
               padding: '20px',
               marginBottom: '8px',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '14px',
             }}
           >
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', marginBottom: '12px' }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px' }}>
               <h3 id="pwa-install-title" style={{ fontSize: '1.05rem', fontWeight: 700 }}>
                 Instalar aplicativo
               </h3>
               <button
                 type="button"
-                onClick={() => setHelpOpen(false)}
+                onClick={() => setConfirmOpen(false)}
                 aria-label="Fechar"
                 style={{
                   background: 'transparent',
@@ -161,17 +191,26 @@ export const InstallPwaButton: React.FC<{ variant?: InstallVariant }> = ({ varia
             </div>
             {ios ? (
               <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', color: 'var(--text-secondary)', fontSize: '0.92rem' }}>
+                <p>No iPhone a instalação é confirmada pelo Safari.</p>
                 <p style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                   <Share size={16} color="var(--primary)" />
-                  Toque em <strong style={{ color: 'var(--text-primary)' }}>Compartilhar</strong> na barra do Safari.
+                  Toque em <strong style={{ color: 'var(--text-primary)' }}>Compartilhar</strong>, depois em <strong style={{ color: 'var(--text-primary)' }}>Adicionar à Tela de Início</strong>.
                 </p>
-                <p>Escolha <strong style={{ color: 'var(--text-primary)' }}>Adicionar à Tela de Início</strong>.</p>
-                <p>Confirme em <strong style={{ color: 'var(--text-primary)' }}>Adicionar</strong>.</p>
               </div>
             ) : (
-              <p style={{ color: 'var(--text-secondary)', fontSize: '0.92rem', lineHeight: 1.5 }}>
-                Abra o menu do navegador e escolha <strong style={{ color: 'var(--text-primary)' }}>Instalar aplicativo</strong> ou o ícone de instalação na barra de endereço.
-              </p>
+              <>
+                <p style={{ color: 'var(--text-secondary)', fontSize: '0.92rem', lineHeight: 1.5 }}>
+                  O Guaracamp será adicionado à tela inicial. Na próxima tela, confirme em Instalar.
+                </p>
+                <button type="button" className="btn btn-primary" onClick={confirmInstall}>
+                  Instalar
+                </button>
+                {waitingBrowser && (
+                  <p style={{ color: 'var(--text-muted)', fontSize: '0.8rem', lineHeight: 1.45 }}>
+                    O Chrome ainda não liberou a confirmação. Atualize a página, toque em Instalar de novo e aceite o aviso do navegador.
+                  </p>
+                )}
+              </>
             )}
           </div>
         </div>

@@ -13,6 +13,10 @@ export default defineConfig({
         enabled: true,
         type: 'module',
       },
+      workbox: {
+        clientsClaim: true,
+        skipWaiting: true,
+      },
       manifest: {
         name: 'Guaracamp Pesquisa de Mercado',
         short_name: 'Guaracamp Pesquisa',
@@ -22,6 +26,7 @@ export default defineConfig({
         display: 'standalone',
         orientation: 'portrait',
         start_url: '/',
+        id: '/',
         icons: [
           {
             src: 'pwa-192.png',
