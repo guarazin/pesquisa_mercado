@@ -720,6 +720,43 @@ select.input-field {
   background-color: var(--border-color) !important;
 }
 
+.client-search-dock {
+  position: sticky;
+  top: var(--vv-offset, 0px);
+  z-index: 30;
+  background: var(--bg-primary);
+  scroll-margin-top: 8px;
+}
+
+.client-suggest-list {
+  max-height: var(--suggest-max, min(42dvh, 280px));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  background: var(--bg-secondary);
+}
+
+.search-keyboard .seller-header {
+  display: none !important;
+}
+
+.search-keyboard .nova-pesquisa {
+  order: -1;
+}
+
+.search-keyboard .seller-tabs {
+  display: none !important;
+}
+
+.search-keyboard .client-search-title {
+  display: none;
+}
+
+.search-keyboard .client-search-card {
+  padding: 8px;
+  margin-bottom: 0;
+}
+
 /* Responsive Desktop Dashboard Extensions */
 #root.wide-layout {
   max-width: 100% !important;

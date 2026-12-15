@@ -47,6 +47,9 @@ export const PesquisaFluxo: React.FC = () => {
   const [suggestions, setSuggestions] = useState<Cliente[]>([]);
   const [searchError, setSearchError] = useState<string | null>(null);
   const [isSearching, setIsSearching] = useState(false);
+  const [searchFocused, setSearchFocused] = useState(false);
+  const searchDockRef = useRef<HTMLDivElement>(null);
+  const searchBlurTimer = useRef<number | null>(null);
 
   // Tab control
   const [activeSubTab, setActiveSubTab] = useState<'nova' | 'historico' | 'pendentes'>('nova');
@@ -380,6 +383,50 @@ export const PesquisaFluxo: React.FC = () => {
 
     return () => clearTimeout(delayDebounceFn);
   }, [searchCodigo]);
+
+  const keyboardSearch = searchFocused && phase === 'buscar_cliente' && activeSubTab === 'nova';
+
+  useEffect(() => {
+    const root = document.documentElement;
+    const update = () => {
+      const vv = window.visualViewport;
+      const height = vv?.height ?? window.innerHeight;
+      const offsetTop = vv?.offsetTop ?? 0;
+      root.style.setProperty('--vv-height', `${height}px`);
+      root.style.setProperty('--vv-offset', `${offsetTop}px`);
+
+      const dock = searchDockRef.current;
+      if (!dock) return;
+      const bottom = dock.getBoundingClientRect().bottom;
+      const available = height - (bottom - offsetTop) - 12;
+      root.style.setProperty('--suggest-max', `${Math.max(96, Math.floor(available))}px`);
+    };
+
+    update();
+    const vv = window.visualViewport;
+    vv?.addEventListener('resize', update);
+    vv?.addEventListener('scroll', update);
+    window.addEventListener('resize', update);
+
+    let frame = 0;
+    if (keyboardSearch) {
+      frame = requestAnimationFrame(() => {
+        const dock = searchDockRef.current;
+        const card = dock?.closest('.client-search-dock');
+        const target = card instanceof HTMLElement ? card : dock;
+        const top = target?.getBoundingClientRect().top ?? 0;
+        if (top < 0 || top > 16) target?.scrollIntoView({ block: 'start', behavior: 'auto' });
+        update();
+      });
+    }
+
+    return () => {
+      cancelAnimationFrame(frame);
+      vv?.removeEventListener('resize', update);
+      vv?.removeEventListener('scroll', update);
+      window.removeEventListener('resize', update);
+    };
+  }, [keyboardSearch, suggestions.length]);
 
   // Update password in Supabase Auth
   const handleUpdatePassword = async (e: React.FormEvent) => {
@@ -909,7 +956,7 @@ export const PesquisaFluxo: React.FC = () => {
   }, [startDate, endDate, activeSubTab]);
 
   return (
-    <div className="app-container animate-fade" style={{ position: 'relative', overflowX: 'hidden' }}>
+    <div className={`app-container animate-fade${keyboardSearch ? ' search-keyboard' : ''}`} style={{ position: 'relative', overflowX: 'hidden' }}>
       {(loadingSubmit || isSyncing) && (
         <div className="sending-bar" role="status" aria-live="polite" aria-label={syncStatus || 'Enviando dados'} />
       )}
@@ -929,7 +976,7 @@ export const PesquisaFluxo: React.FC = () => {
 
       {/* Premium Glass Mini-Header */}
       <div 
-        className="glass-panel" 
+        className="glass-panel seller-header" 
         style={{ 
           display: 'flex', 
           alignItems: 'center', 
@@ -1004,7 +1051,7 @@ export const PesquisaFluxo: React.FC = () => {
 
       {/* Sub-Tabs Switcher */}
       <div 
-        className="glass-panel" 
+        className="glass-panel seller-tabs" 
         style={{ 
           display: 'flex', 
           padding: '4px', 
@@ -1102,15 +1149,15 @@ export const PesquisaFluxo: React.FC = () => {
       </div>
 
       {activeSubTab === 'nova' && (
-        <div style={{ position: 'relative', zIndex: 5 }}>
+        <div className="nova-pesquisa" style={{ position: 'relative', zIndex: 5 }}>
           {/* PHASE 1: SEARCH CUSTOMER */}
           {phase === 'buscar_cliente' && (
             <div key="buscar" className={screenClass}>
-              <div className="card" style={{ padding: '24px' }}>
-                <h3 style={{ fontSize: '1.15rem', marginBottom: '16px', fontWeight: '700' }}>Localizar Cliente</h3>
+              <div className="card client-search-card client-search-dock" style={{ padding: '16px' }}>
+                <h3 className="client-search-title" style={{ fontSize: '1.15rem', marginBottom: '16px', fontWeight: '700' }}>Localizar Cliente</h3>
                 <form onSubmit={handleSearchClient} style={{ display: 'flex', gap: '10px' }}>
-                  <div style={{ position: 'relative', flex: 1 }}>
-                    <Search size={18} color="var(--primary)" style={{ position: 'absolute', left: '14px', top: '50%', transform: 'translateY(-50%)' }} />
+                  <div ref={searchDockRef} style={{ position: 'relative', flex: 1 }}>
+                    <Search size={18} color="var(--primary)" style={{ position: 'absolute', left: '14px', top: '24px', transform: 'translateY(-50%)' }} />
                     <input
                       type="text"
                       className="input-field"
@@ -1120,58 +1167,18 @@ export const PesquisaFluxo: React.FC = () => {
                         setSearchCodigo(e.target.value);
                         if (clientFound) setClientFound(null);
                       }}
+                      onFocus={() => {
+                        if (searchBlurTimer.current) window.clearTimeout(searchBlurTimer.current);
+                        setSearchFocused(true);
+                      }}
+                      onBlur={() => {
+                        searchBlurTimer.current = window.setTimeout(() => setSearchFocused(false), 180);
+                      }}
                       disabled={isSearching}
                       style={{ paddingLeft: '44px', height: '48px' }}
                       autoComplete="off"
+                      enterKeyHint="search"
                     />
-
-                    {/* Autocomplete Suggestions Dropdown */}
-                    {suggestions.length > 0 && (
-                      <div 
-                        className="glass-panel"
-                        style={{
-                          position: 'absolute',
-                          top: '100%',
-                          left: 0,
-                          right: 0,
-                          borderRadius: 'var(--border-radius-md)',
-                          boxShadow: 'var(--shadow-lg)',
-                          zIndex: 20,
-                          maxHeight: '260px',
-                          overflowY: 'auto',
-                          marginTop: '6px',
-                          border: '1px solid var(--border-color)'
-                        }}
-                      >
-                        {suggestions.map((c) => (
-                          <div
-                            key={c.id}
-                            onClick={() => {
-                              setClientFound(c);
-                              setSearchCodigo(`${c.nome_cliente} (${c.codigo_cliente})`);
-                              setSuggestions([]);
-                              setSearchError(null);
-                            }}
-                            className="suggestion-item"
-                            style={{
-                              padding: '12px 16px',
-                              borderBottom: '1px solid var(--border-color)',
-                              cursor: 'pointer',
-                              textAlign: 'left'
-                            }}
-                          >
-                            <div style={{ fontWeight: '700', fontSize: '0.9rem', color: 'var(--text-primary)' }}>{c.nome_cliente}</div>
-                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '6px' }}>
-                              <span style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', fontWeight: '500' }}>Cód: {c.codigo_cliente}</span>
-                              <div style={{ display: 'flex', gap: '6px' }}>
-                                <span className="badge badge-admin" style={{ fontSize: '0.6rem', padding: '1px 6px' }}>{c.canal}</span>
-                                <span className="badge badge-vendedor" style={{ fontSize: '0.6rem', padding: '1px 6px' }}>{c.subcanal}</span>
-                              </div>
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    )}
                   </div>
                   <button 
                     type="submit" 
@@ -1182,6 +1189,47 @@ export const PesquisaFluxo: React.FC = () => {
                     {isSearching ? <RefreshCw className="spin" size={18} /> : 'Buscar'}
                   </button>
                 </form>
+
+                {suggestions.length > 0 && (
+                  <div
+                    className="client-suggest-list"
+                    style={{
+                      marginTop: '8px',
+                      borderRadius: 'var(--border-radius-md)',
+                      border: '1px solid var(--border-color)'
+                    }}
+                  >
+                    {suggestions.map((c) => (
+                      <div
+                        key={c.id}
+                        onPointerDown={(event) => event.preventDefault()}
+                        onClick={() => {
+                          setClientFound(c);
+                          setSearchCodigo(`${c.nome_cliente} (${c.codigo_cliente})`);
+                          setSuggestions([]);
+                          setSearchError(null);
+                          setSearchFocused(false);
+                        }}
+                        className="suggestion-item"
+                        style={{
+                          padding: '12px 14px',
+                          borderBottom: '1px solid var(--border-color)',
+                          cursor: 'pointer',
+                          textAlign: 'left'
+                        }}
+                      >
+                        <div style={{ fontWeight: '700', fontSize: '0.95rem', color: 'var(--text-primary)' }}>{c.nome_cliente}</div>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '6px', gap: '8px' }}>
+                          <span style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', fontWeight: '500' }}>Cód: {c.codigo_cliente}</span>
+                          <div style={{ display: 'flex', gap: '6px', flexShrink: 0 }}>
+                            <span className="badge badge-admin" style={{ fontSize: '0.6rem', padding: '1px 6px' }}>{c.canal}</span>
+                            <span className="badge badge-vendedor" style={{ fontSize: '0.6rem', padding: '1px 6px' }}>{c.subcanal}</span>
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
 
                 {searchError && (
                   <div style={{
