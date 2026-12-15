@@ -1,7 +1,12 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { useLiveQuery } from 'dexie-react-hooks';
+import { toast } from 'sonner';
 import { useAuth } from '../context/AuthContext';
 import { supabase, uniqueCarteiras, zonaPermitida } from '../services/supabase';
-import { enqueuePendingSurvey, getCatalog, listPendingSurveys, replacePendingSurveys, saveCatalog } from '../services/offlineDb';
+import { enqueuePendingSurvey, getCatalog, listPendingSurveys, queryPendingSurveys, replacePendingSurveys, saveCatalog } from '../services/offlineDb';
+import { requestPendingSync } from '../services/pendingSync';
+import { useOverlayBack, withViewTransition } from '../services/nativeUi';
+import { SkeletonList } from '../components/SkeletonList';
 import { ThemeToggle } from '../components/ThemeToggle';
 import { InstallPwaButton } from '../components/InstallPwaButton';
 import { 
@@ -58,8 +63,8 @@ export const PesquisaFluxo: React.FC = () => {
   const screenClass = motionDir === 'back' ? 'screen-back' : 'screen-forward';
 
   // Offline & Pending State
-  const [pendingCount, setPendingCount] = useState(0);
-  const [pendingList, setPendingList] = useState<any[]>([]);
+  const pendingList = useLiveQuery(() => queryPendingSurveys(), [], []) ?? [];
+  const pendingCount = pendingList.length;
   const [offlineSuccess, setOfflineSuccess] = useState(false);
   const [isSyncing, setIsSyncing] = useState(false);
   const [syncStatus, setSyncStatus] = useState<string | null>(null);
@@ -80,22 +85,13 @@ export const PesquisaFluxo: React.FC = () => {
   const [loadingHistory, setLoadingHistory] = useState(false);
   const [selectedSurveyDetails, setSelectedSurveyDetails] = useState<any | null>(null);
 
-  // Load local pending surveys
-  const loadPendingSurveys = async () => {
-    try {
-      const list = await listPendingSurveys();
-      setPendingList(list);
-      setPendingCount(list.length);
-    } catch (e) {
-      console.error('Error loading pending surveys:', e);
-    }
-  };
+  useOverlayBack(showPasswordModal, () => setShowPasswordModal(false));
+  useOverlayBack(Boolean(selectedSurveyDetails), () => setSelectedSurveyDetails(null));
 
   const savePendingSurveyLocally = async (surveyData: any) => {
     try {
-      const list = await enqueuePendingSurvey(surveyData);
-      setPendingCount(list.length);
-      setPendingList(list);
+      await enqueuePendingSurvey(surveyData);
+      void requestPendingSync();
       return true;
     } catch (err) {
       console.error('Error saving pending survey locally:', err);
@@ -107,6 +103,7 @@ export const PesquisaFluxo: React.FC = () => {
     if (isSyncingRef.current) return;
     if (list.length === 0) return;
     isSyncingRef.current = true;
+    setIsSyncing(true);
     let successCount = 0;
     const remainingList: any[] = [];
 
@@ -152,14 +149,13 @@ export const PesquisaFluxo: React.FC = () => {
       }
 
       await replacePendingSurveys(remainingList);
-      setPendingList(remainingList);
-      setPendingCount(remainingList.length);
 
       if (successCount > 0) {
-        alert(`Sinal restabelecido! Sincronizamos automaticamente ${successCount} pesquisa(s) no servidor.`);
+        toast.success(`Sinal restabelecido. ${successCount} pesquisa(s) enviada(s).`);
       }
     } finally {
       isSyncingRef.current = false;
+      setIsSyncing(false);
     }
   };
 
@@ -169,7 +165,7 @@ export const PesquisaFluxo: React.FC = () => {
     if (list.length === 0) return;
 
     if (!navigator.onLine) {
-      alert('Você está offline. Conecte-se à internet para sincronizar.');
+      toast.error('Você está offline. Conecte-se à internet para sincronizar.');
       return;
     }
 
@@ -222,14 +218,12 @@ export const PesquisaFluxo: React.FC = () => {
       }
 
       await replacePendingSurveys(remainingList);
-      setPendingList(remainingList);
-      setPendingCount(remainingList.length);
 
       if (successCount > 0) {
-        alert(`Sincronização concluída: ${successCount} pesquisa(s) enviada(s) com sucesso!`);
+        toast.success(`Sincronização concluída: ${successCount} pesquisa(s) enviada(s).`);
       }
       if (remainingList.length > 0) {
-        alert(`Aviso: ${remainingList.length} pesquisa(s) falharam no envio e permanecem na fila local.`);
+        toast.warning(`${remainingList.length} pesquisa(s) continuam na fila local.`);
       }
     } finally {
       setIsSyncing(false);
@@ -254,9 +248,6 @@ export const PesquisaFluxo: React.FC = () => {
       } catch (e) {
         console.error('Error parsing cached static data:', e);
       }
-
-      // Load pending surveys list
-      loadPendingSurveys();
 
       // 2. Fetch fresh online data and save to cache
       try {
@@ -304,6 +295,15 @@ export const PesquisaFluxo: React.FC = () => {
 
     window.addEventListener('online', handleOnline);
 
+    const handleSyncMessage = (event: MessageEvent) => {
+      if (event.data?.type !== 'SYNC_PENDING_SURVEYS') return;
+      void listPendingSurveys().then((list) => {
+        if (list.length > 0) syncPendingSurveysSilently(list);
+      });
+    };
+    navigator.serviceWorker?.addEventListener('message', handleSyncMessage);
+    void requestPendingSync();
+
     // Polling fallback: check connection and sync every 15 seconds
     const interval = setInterval(() => {
       if (!navigator.onLine) return;
@@ -316,6 +316,7 @@ export const PesquisaFluxo: React.FC = () => {
 
     return () => {
       window.removeEventListener('online', handleOnline);
+      navigator.serviceWorker?.removeEventListener('message', handleSyncMessage);
       clearInterval(interval);
     };
   }, []);
@@ -503,10 +504,12 @@ export const PesquisaFluxo: React.FC = () => {
     
     // Fetch GPS coordinates eagerly when starting survey
     captureGps();
-    setMotionDir('forward');
-    setPhase('pesquisando');
-    setSurveyStep(1);
-    setBasket([]);
+    withViewTransition(() => {
+      setMotionDir('forward');
+      setPhase('pesquisando');
+      setSurveyStep(1);
+      setBasket([]);
+    });
   };
 
   // GPS Capture
@@ -673,16 +676,20 @@ export const PesquisaFluxo: React.FC = () => {
 
   // Step 1: Select Family
   const handleSelectFamilia = (fam: any) => {
-    setSelectedFamilia(fam);
-    setMotionDir('forward');
-    setSurveyStep(2);
+    withViewTransition(() => {
+      setSelectedFamilia(fam);
+      setMotionDir('forward');
+      setSurveyStep(2);
+    });
   };
 
   // Step 2: Select Brand
   const handleSelectMarca = (mrc: any) => {
-    setSelectedMarca(mrc);
-    setMotionDir('forward');
-    setSurveyStep(3);
+    withViewTransition(() => {
+      setSelectedMarca(mrc);
+      setMotionDir('forward');
+      setSurveyStep(3);
+    });
   };
 
   // Dynamic filter for Step 3 products based on Family and Brand selected
@@ -708,7 +715,7 @@ export const PesquisaFluxo: React.FC = () => {
   const handleAddToBasket = (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedProdutoId) {
-      alert('Nenhum produto selecionado para esta marca/família.');
+      toast.error('Nenhum produto selecionado para esta marca/família.');
       return;
     }
 
@@ -717,7 +724,7 @@ export const PesquisaFluxo: React.FC = () => {
 
     const estNum = parseInt(estoque, 10);
     if (isNaN(estNum) || estNum < 0) {
-      alert('Estoque deve ser um número inteiro válido (>= 0).');
+      toast.error('Estoque deve ser um número inteiro válido (>= 0).');
       return;
     }
 
@@ -726,7 +733,7 @@ export const PesquisaFluxo: React.FC = () => {
     if (precoUnidade.trim()) {
       const parsed = parseFloat(precoUnidade.trim().replace(',', '.'));
       if (isNaN(parsed) || parsed < 0) {
-        alert('Preço Unidade inválido.');
+        toast.error('Preço Unidade inválido.');
         return;
       }
       pUni = parsed;
@@ -736,7 +743,7 @@ export const PesquisaFluxo: React.FC = () => {
     if (precoCaixaVarejo.trim()) {
       const parsed = parseFloat(precoCaixaVarejo.trim().replace(',', '.'));
       if (isNaN(parsed) || parsed < 0) {
-        alert('Preço Caixa Varejo inválido.');
+        toast.error('Preço Caixa Varejo inválido.');
         return;
       }
       pVarejo = parsed;
@@ -746,7 +753,7 @@ export const PesquisaFluxo: React.FC = () => {
     if (precoCaixaAtacado.trim()) {
       const parsed = parseFloat(precoCaixaAtacado.trim().replace(',', '.'));
       if (isNaN(parsed) || parsed < 0) {
-        alert('Preço Caixa Atacado inválido.');
+        toast.error('Preço Caixa Atacado inválido.');
         return;
       }
       pAtacado = parsed;
@@ -754,7 +761,7 @@ export const PesquisaFluxo: React.FC = () => {
 
     // Must have at least one price filled
     if (pUni === null && pVarejo === null && pAtacado === null) {
-      alert('É necessário preencher pelo menos um dos campos de preço (Unidade, Caixa Varejo ou Caixa Atacado).');
+      toast.error('Preencha pelo menos um preço: unidade, caixa varejo ou caixa atacado.');
       return;
     }
 
@@ -786,8 +793,10 @@ export const PesquisaFluxo: React.FC = () => {
     setObservacao('');
     
     // Go back to step 1 to select next item
-    setMotionDir('back');
-    setSurveyStep(1);
+    withViewTransition(() => {
+      setMotionDir('back');
+      setSurveyStep(1);
+    });
   };
 
   // Remove item from basket
@@ -798,7 +807,7 @@ export const PesquisaFluxo: React.FC = () => {
   // Finalize survey and push to Supabase (offline-first)
   const handleFinalizeSurvey = async () => {
     if (basket.length === 0) {
-      alert('Adicione pelo menos um produto antes de finalizar a pesquisa.');
+      toast.error('Adicione pelo menos um produto antes de finalizar a pesquisa.');
       return;
     }
 
@@ -833,12 +842,15 @@ export const PesquisaFluxo: React.FC = () => {
     if (!navigator.onLine) {
       const saved = await savePendingSurveyLocally(surveyPayload);
       if (!saved) {
-        alert('Não foi possível salvar a pesquisa neste aparelho. Tente novamente.');
+        toast.error('Não foi possível salvar a pesquisa neste aparelho. Tente novamente.');
         return;
       }
-      setMotionDir('forward');
-      setPhase('sucesso');
-      setOfflineSuccess(true);
+      toast.success('Pesquisa salva offline');
+      withViewTransition(() => {
+        setMotionDir('forward');
+        setPhase('sucesso');
+        setOfflineSuccess(true);
+      });
       return;
     }
 
@@ -879,19 +891,24 @@ export const PesquisaFluxo: React.FC = () => {
 
       if (iError) throw iError;
 
-      setOfflineSuccess(false);
-      setMotionDir('forward');
-      setPhase('sucesso');
+      withViewTransition(() => {
+        setOfflineSuccess(false);
+        setMotionDir('forward');
+        setPhase('sucesso');
+      });
     } catch (err: any) {
       console.warn('Falha ao enviar para o servidor, salvando offline como backup:', err);
       const saved = await savePendingSurveyLocally(surveyPayload);
       if (!saved) {
-        alert('Não foi possível enviar nem salvar a pesquisa neste aparelho. Tente novamente.');
+        toast.error('Não foi possível enviar nem salvar a pesquisa neste aparelho. Tente novamente.');
         return;
       }
-      setOfflineSuccess(true);
-      setMotionDir('forward');
-      setPhase('sucesso');
+      toast.success('Pesquisa salva offline');
+      withViewTransition(() => {
+        setOfflineSuccess(true);
+        setMotionDir('forward');
+        setPhase('sucesso');
+      });
     } finally {
       setLoadingSubmit(false);
     }
@@ -907,8 +924,10 @@ export const PesquisaFluxo: React.FC = () => {
     setBasket([]);
     setGpsData({ latitude: null, longitude: null, precisao: null });
     setGpsStatusMsg(null);
-    setMotionDir('back');
-    setPhase('buscar_cliente');
+    withViewTransition(() => {
+      setMotionDir('back');
+      setPhase('buscar_cliente');
+    });
   };
 
   // Load History from Supabase
@@ -938,7 +957,7 @@ export const PesquisaFluxo: React.FC = () => {
       setHistoryList(data || []);
     } catch (err) {
       console.error('Error loading history:', err);
-      alert('Erro ao carregar histórico.');
+      toast.error('Erro ao carregar histórico.');
     } finally {
       setLoadingHistory(false);
     }
@@ -1059,7 +1078,7 @@ export const PesquisaFluxo: React.FC = () => {
         }}
       >
         <button
-          onClick={() => { setMotionDir('back'); setActiveSubTab('nova'); }}
+          onClick={() => withViewTransition(() => { setMotionDir('back'); setActiveSubTab('nova'); })}
           style={{
             flex: 1,
             padding: '10px 4px',
@@ -1070,8 +1089,8 @@ export const PesquisaFluxo: React.FC = () => {
             fontSize: '0.85rem',
             cursor: 'pointer',
             backgroundColor: activeSubTab === 'nova' ? 'var(--primary)' : 'transparent',
-            color: activeSubTab === 'nova' ? '#ffffff' : 'var(--text-secondary)',
-            boxShadow: activeSubTab === 'nova' ? '0 4px 12px rgba(16, 185, 129, 0.25)' : 'none',
+            color: activeSubTab === 'nova' ? 'var(--on-primary)' : 'var(--text-secondary)',
+            boxShadow: activeSubTab === 'nova' ? 'var(--shadow-primary)' : 'none',
             transition: 'background-color 180ms ease, color 180ms ease, box-shadow 180ms ease'
           }}
         >
@@ -1079,8 +1098,10 @@ export const PesquisaFluxo: React.FC = () => {
         </button>
         <button
           onClick={() => {
-            setMotionDir(activeSubTab === 'pendentes' ? 'back' : 'forward');
-            setActiveSubTab('historico');
+            withViewTransition(() => {
+              setMotionDir(activeSubTab === 'pendentes' ? 'back' : 'forward');
+              setActiveSubTab('historico');
+            });
             loadHistory();
           }}
           style={{
@@ -1093,8 +1114,8 @@ export const PesquisaFluxo: React.FC = () => {
             fontSize: '0.85rem',
             cursor: 'pointer',
             backgroundColor: activeSubTab === 'historico' ? 'var(--primary)' : 'transparent',
-            color: activeSubTab === 'historico' ? '#ffffff' : 'var(--text-secondary)',
-            boxShadow: activeSubTab === 'historico' ? '0 4px 12px rgba(16, 185, 129, 0.25)' : 'none',
+            color: activeSubTab === 'historico' ? 'var(--on-primary)' : 'var(--text-secondary)',
+            boxShadow: activeSubTab === 'historico' ? 'var(--shadow-primary)' : 'none',
             transition: 'background-color 180ms ease, color 180ms ease, box-shadow 180ms ease'
           }}
         >
@@ -1102,9 +1123,10 @@ export const PesquisaFluxo: React.FC = () => {
         </button>
         <button
           onClick={() => {
-            setMotionDir('forward');
-            setActiveSubTab('pendentes');
-            loadPendingSurveys();
+            withViewTransition(() => {
+              setMotionDir('forward');
+              setActiveSubTab('pendentes');
+            });
           }}
           style={{
             flex: 1,
@@ -1116,8 +1138,8 @@ export const PesquisaFluxo: React.FC = () => {
             fontSize: '0.85rem',
             cursor: 'pointer',
             backgroundColor: activeSubTab === 'pendentes' ? 'var(--primary)' : 'transparent',
-            color: activeSubTab === 'pendentes' ? '#ffffff' : 'var(--text-secondary)',
-            boxShadow: activeSubTab === 'pendentes' ? '0 4px 12px rgba(16, 185, 129, 0.25)' : 'none',
+            color: activeSubTab === 'pendentes' ? 'var(--on-primary)' : 'var(--text-secondary)',
+            boxShadow: activeSubTab === 'pendentes' ? 'var(--shadow-primary)' : 'none',
             transition: 'background-color 180ms ease, color 180ms ease, box-shadow 180ms ease',
             display: 'flex',
             alignItems: 'center',
@@ -1129,7 +1151,7 @@ export const PesquisaFluxo: React.FC = () => {
           {pendingCount > 0 && (
             <span style={{
               backgroundColor: 'var(--danger)',
-              color: '#ffffff',
+              color: 'var(--on-primary)',
               fontSize: '0.7rem',
               fontWeight: '800',
               padding: '2px 6px',
@@ -1143,6 +1165,12 @@ export const PesquisaFluxo: React.FC = () => {
           )}
         </button>
       </div>
+
+      {(pendingCount > 0 || isSyncing) && activeSubTab !== 'pendentes' && (
+        <p className="text-xs" style={{ margin: '-8px 0 16px', textAlign: 'center', color: 'var(--text-secondary)', fontWeight: 600 }}>
+          {isSyncing ? 'Sincronizando pesquisas pendentes...' : `${pendingCount} pesquisa(s) aguardando envio`}
+        </p>
+      )}
 
       {activeSubTab === 'nova' && (
         <div className="nova-pesquisa" style={{ position: 'relative', zIndex: 5 }}>
@@ -1274,7 +1302,7 @@ export const PesquisaFluxo: React.FC = () => {
                         key={c.id}
                         onClick={() => {
                           if (!c.ativo) {
-                            alert('Este cliente está inativo no sistema.');
+                            toast.error('Este cliente está inativo no sistema.');
                           } else {
                             setClientFound(c);
                             setMatchingClients([]);
@@ -1471,7 +1499,7 @@ export const PesquisaFluxo: React.FC = () => {
                           </span>
                         </button>
                       ))}
-                      <button onClick={() => { setMotionDir('back'); setSurveyStep(1); }} className="btn btn-text text-center mt-4" style={{ fontWeight: '700' }}>
+                      <button onClick={() => withViewTransition(() => { setMotionDir('back'); setSurveyStep(1); })} className="btn btn-text text-center mt-4" style={{ fontWeight: '700' }}>
                         Voltar para Famílias
                       </button>
                     </div>
@@ -1490,7 +1518,7 @@ export const PesquisaFluxo: React.FC = () => {
                   {filteredProducts.length === 0 ? (
                     <div style={{ textAlign: 'center', padding: '16px' }}>
                       <p className="text-secondary text-sm mb-4">Nenhum produto cadastrado para esta seleção.</p>
-                      <button type="button" onClick={() => { setMotionDir('back'); setSurveyStep(2); }} className="btn btn-secondary">
+                      <button type="button" onClick={() => withViewTransition(() => { setMotionDir('back'); setSurveyStep(2); })} className="btn btn-secondary">
                         Voltar para Marcas
                       </button>
                     </div>
@@ -1542,7 +1570,7 @@ export const PesquisaFluxo: React.FC = () => {
                                 fontSize: '0.85rem',
                                 fontWeight: '700',
                                 backgroundColor: unidadeMedida === 'Caixa' ? 'var(--primary)' : 'var(--bg-tertiary)',
-                                color: unidadeMedida === 'Caixa' ? '#ffffff' : 'var(--text-secondary)',
+                                color: unidadeMedida === 'Caixa' ? 'var(--on-primary)' : 'var(--text-secondary)',
                                 border: unidadeMedida === 'Caixa' ? 'none' : '1px solid var(--border-color)',
                                 boxShadow: unidadeMedida === 'Caixa' ? '0 2px 8px rgba(16, 185, 129, 0.25)' : 'none',
                                 borderRadius: 'var(--border-radius-md)'
@@ -1562,7 +1590,7 @@ export const PesquisaFluxo: React.FC = () => {
                                 fontSize: '0.85rem',
                                 fontWeight: '700',
                                 backgroundColor: unidadeMedida === 'Palete' ? 'var(--primary)' : 'var(--bg-tertiary)',
-                                color: unidadeMedida === 'Palete' ? '#ffffff' : 'var(--text-secondary)',
+                                color: unidadeMedida === 'Palete' ? 'var(--on-primary)' : 'var(--text-secondary)',
                                 border: unidadeMedida === 'Palete' ? 'none' : '1px solid var(--border-color)',
                                 boxShadow: unidadeMedida === 'Palete' ? '0 2px 8px rgba(16, 185, 129, 0.25)' : 'none',
                                 borderRadius: 'var(--border-radius-md)'
@@ -1625,7 +1653,7 @@ export const PesquisaFluxo: React.FC = () => {
                       </div>
 
                       <div className="grid-2" style={{ marginTop: '10px' }}>
-                        <button type="button" onClick={() => { setMotionDir('back'); setSurveyStep(2); }} className="btn btn-secondary">
+                        <button type="button" onClick={() => withViewTransition(() => { setMotionDir('back'); setSurveyStep(2); })} className="btn btn-secondary">
                           Voltar
                         </button>
                         <button type="submit" className="btn btn-primary" style={{ boxShadow: 'var(--shadow-glow)' }}>
@@ -1939,10 +1967,7 @@ export const PesquisaFluxo: React.FC = () => {
               </h3>
 
               {loadingHistory ? (
-                <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', padding: '40px' }}>
-                  <RefreshCw className="spin" size={24} color="var(--primary)" />
-                  <span style={{ marginLeft: '8px', color: 'var(--text-secondary)', fontSize: '0.9rem', fontWeight: '600' }}>Carregando histórico...</span>
-                </div>
+                <SkeletonList rows={4} />
               ) : historyList.length === 0 ? (
                 <div className="card text-center py-5 text-secondary" style={{ color: 'var(--text-muted)', fontWeight: '500' }}>
                   Nenhuma pesquisa encontrada neste período.
@@ -1952,7 +1977,7 @@ export const PesquisaFluxo: React.FC = () => {
                   {historyList.map((survey) => (
                     <div
                       key={survey.id}
-                      onClick={() => { setMotionDir('forward'); setSelectedSurveyDetails(survey); }}
+                      onClick={() => withViewTransition(() => { setMotionDir('forward'); setSelectedSurveyDetails(survey); })}
                       className="card card-interactive animate-fade"
                       style={{ 
                         marginBottom: 0, 

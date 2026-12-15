@@ -1,36 +1,42 @@
 import React, { useState, useEffect } from 'react';
+import { keepPreviousData, QueryClient, QueryClientProvider, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useAuth, type UserRole } from '../context/AuthContext';
-import { supabase, SELLER_CHANNELS, clienteDoCanal, getMatchingSubcanais, mesmoCanal, normalizeCarteira, uniqueCarteiras } from '../services/supabase';
+import { supabase, SELLER_CHANNELS, mesmoCanal, normalizeCarteira, uniqueCarteiras } from '../services/supabase';
+import { fetchPanelClientes, fetchPanelFamilias, fetchPanelMarcas, fetchPanelPesquisas, fetchPanelProdutos, fetchPanelUsers, fetchPanelZonas } from '../services/adminQueries';
+import { toast } from 'sonner';
 import { CarteiraPicker } from '../components/CarteiraPicker';
-import * as XLSX from 'xlsx';
+import { SkeletonList } from '../components/SkeletonList';
 import { ThemeToggle } from '../components/ThemeToggle';
 import { InstallPwaButton } from '../components/InstallPwaButton';
+import { useOverlayBack, withViewTransition } from '../services/nativeUi';
 import { 
   Users, Building, FolderKanban, Tag, ShoppingBag, 
-  Plus, LogOut, Search, Check, AlertCircle, RefreshCw, FileSpreadsheet, Edit2, Trash2,
+  Plus, LogOut, Search, RefreshCw, FileSpreadsheet, Edit2, Trash2,
   MapPin, ChevronLeft, ChevronRight, X, KeyRound
 } from 'lucide-react';
 
 type TabType = 'pesquisas' | 'usuarios' | 'clientes' | 'familias' | 'marcas' | 'produtos';
 
-export const AdminDashboard: React.FC = () => {
+const adminQueryClient = new QueryClient({
+  defaultOptions: {
+    queries: {
+      staleTime: 60_000,
+      gcTime: 5 * 60_000,
+      retry: 1,
+      refetchOnWindowFocus: false,
+    },
+  },
+});
+
+const AdminDashboardScreen: React.FC = () => {
   const { profile, signOut } = useAuth();
+  const queryClient = useQueryClient();
   const [activeTab, setActiveTab] = useState<TabType>('pesquisas');
-  
-  // Notification states
-  const [successMsg, setSuccessMsg] = useState<string | null>(null);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
   // Search filters
   const [searchQuery, setSearchQuery] = useState('');
-
-  // --- ENTITY STATES ---
-  const [usersList, setUsersList] = useState<any[]>([]);
-  const [clientesList, setClientesList] = useState<any[]>([]);
-  const [familiasList, setFamiliasList] = useState<any[]>([]);
-  const [marcasList, setMarcasList] = useState<any[]>([]);
-  const [produtosList, setProdutosList] = useState<any[]>([]);
+  const [clientSearch, setClientSearch] = useState('');
 
   // --- FORM STATES ---
   // User Form
@@ -47,7 +53,6 @@ export const AdminDashboard: React.FC = () => {
   const [cliCanal, setCliCanal] = useState('');
   const [cliSubcanal, setCliSubcanal] = useState('');
   const [cliZona, setCliZona] = useState('');
-  const [zonaOptions, setZonaOptions] = useState<string[]>([]);
   const [cliAtivo, setCliAtivo] = useState(true);
   const [importingExcel, setImportingExcel] = useState(false);
 
@@ -94,8 +99,6 @@ export const AdminDashboard: React.FC = () => {
   const [clientEditAtivo, setClientEditAtivo] = useState(true);
 
   // Pesquisas tab lists & pagination states
-  const [pesquisasList, setPesquisasList] = useState<any[]>([]);
-  const [loadingPesquisas, setLoadingPesquisas] = useState(false);
   const [currentPagePesquisas, setCurrentPagePesquisas] = useState(1);
   const itemsPerPagePesquisas = 10;
 
@@ -159,146 +162,76 @@ export const AdminDashboard: React.FC = () => {
 
   // Show Toast
   const triggerNotification = (type: 'success' | 'error', text: string) => {
-    if (type === 'success') {
-      setSuccessMsg(text);
-      setErrorMsg(null);
-    } else {
-      setErrorMsg(text);
-      setSuccessMsg(null);
-    }
-    setTimeout(() => {
-      setSuccessMsg(null);
-      setErrorMsg(null);
-    }, 4000);
+    if (type === 'success') toast.success(text);
+    else toast.error(text);
   };
 
-  // --- LOAD DATA FUNCTIONS ---
-  const loadUsers = async () => {
-    setLoading(true);
-    let query = supabase.from('perfis').select('*');
-    if (profile?.regra === 'Gerente') {
-      query = query.eq('regra', 'Vendedor');
-    }
-    const { data, error } = await query.order('nome');
-    if (!error && data) {
-      const visible = profile?.regra === 'Gerente'
-        ? data.filter((user) => mesmoCanal(user.canal, profile.canal))
-        : data;
-      setUsersList(visible);
-    }
-    setLoading(false);
+  const openTab = (tab: TabType) => {
+    if (tab === activeTab) return;
+    withViewTransition(() => setActiveTab(tab));
   };
 
-  const loadZonas = async () => {
-    const { data, error } = await supabase.rpc('listar_zonas');
-    if (!error && Array.isArray(data)) {
-      setZonaOptions(uniqueCarteiras(data.map((row: string | { zona?: string; listar_zonas?: string }) =>
-        typeof row === 'string' ? row : row.zona || row.listar_zonas
-      )));
-      return;
-    }
-    const fallback = await supabase.from('clientes').select('zona').not('zona', 'is', null).limit(5000);
-    if (!fallback.error && fallback.data) {
-      setZonaOptions(uniqueCarteiras(fallback.data.map((row: { zona?: string | null }) => row.zona)));
-    }
-  };
+  useOverlayBack(Boolean(editingItem), () => setEditingItem(null));
+  useOverlayBack(Boolean(selectedSurvey), () => setSelectedSurvey(null));
+  useOverlayBack(Boolean(selectedClientDetails), () => setSelectedClientDetails(null));
+  useOverlayBack(showPasswordModal, () => setShowPasswordModal(false));
 
-  const loadClientes = async (searchVal?: string) => {
-    setLoading(true);
-    try {
-      let query = supabase.from('clientes').select('*');
-      
-      if (profile?.regra === 'Gerente') {
-        if (!profile.canal) {
-          setClientesList([]);
-          setLoading(false);
-          return;
-        }
-        const alternativas = Array.from(new Set([profile.canal, ...getMatchingSubcanais(profile.canal)]));
-        const quoted = alternativas.map((item) => `"${item.replace(/"/g, '')}"`);
-        query = query.or(quoted.flatMap((item) => [`canal.ilike.${item}`, `subcanal.ilike.${item}`]).join(','));
-      }
-      
-      if (searchVal && searchVal.trim() !== '') {
-        const term = searchVal.trim();
-        query = query.or(`nome_cliente.ilike.%${term}%,codigo_cliente.ilike.%${term}%,canal.ilike.%${term}%`);
-      }
-      
-      const { data, error } = await query.order('nome_cliente').limit(searchVal ? 100 : 1000);
-      if (!error && data) {
-        setClientesList(profile?.regra === 'Gerente' ? data.filter((client) => clienteDoCanal(client, profile.canal)) : data);
-      }
-    } catch (err: any) {
-      console.error('Error loading clients:', err);
-    } finally {
-      setLoading(false);
-    }
-  };
+  const panelScope = { regra: profile?.regra, canal: profile?.canal };
+  const clienteTerm = activeTab === 'clientes' ? clientSearch : '';
 
-  const loadFamilias = async () => {
-    setLoading(true);
-    const { data, error } = await supabase.from('familias').select('*').order('nome');
-    if (!error && data) setFamiliasList(data);
-    setLoading(false);
-  };
+  const usersQuery = useQuery({
+    queryKey: ['admin', 'users', profile?.id, profile?.regra, profile?.canal],
+    queryFn: () => fetchPanelUsers(panelScope),
+    enabled: Boolean(profile) && (activeTab === 'pesquisas' || activeTab === 'usuarios'),
+  });
+  const clientesQuery = useQuery({
+    queryKey: ['admin', 'clientes', profile?.id, profile?.regra, profile?.canal, clienteTerm],
+    queryFn: () => fetchPanelClientes(panelScope, clienteTerm),
+    enabled: Boolean(profile) && (activeTab === 'pesquisas' || activeTab === 'clientes'),
+    placeholderData: keepPreviousData,
+  });
+  const familiasQuery = useQuery({
+    queryKey: ['admin', 'familias'],
+    queryFn: fetchPanelFamilias,
+    enabled: Boolean(profile) && (activeTab === 'pesquisas' || activeTab === 'familias' || activeTab === 'produtos'),
+  });
+  const marcasQuery = useQuery({
+    queryKey: ['admin', 'marcas'],
+    queryFn: fetchPanelMarcas,
+    enabled: Boolean(profile) && (activeTab === 'pesquisas' || activeTab === 'marcas' || activeTab === 'produtos'),
+  });
+  const produtosQuery = useQuery({
+    queryKey: ['admin', 'produtos'],
+    queryFn: fetchPanelProdutos,
+    enabled: Boolean(profile) && (activeTab === 'pesquisas' || activeTab === 'produtos'),
+  });
+  const zonasQuery = useQuery({
+    queryKey: ['admin', 'zonas'],
+    queryFn: fetchPanelZonas,
+    enabled: Boolean(profile) && (activeTab === 'usuarios' || activeTab === 'clientes'),
+  });
+  const pesquisasQuery = useQuery({
+    queryKey: ['admin', 'pesquisas', profile?.id, profile?.regra, profile?.canal, filterStartDate, filterEndDate],
+    queryFn: () => fetchPanelPesquisas(panelScope, filterStartDate, filterEndDate),
+    enabled: Boolean(profile) && activeTab === 'pesquisas',
+  });
 
-  const loadMarcas = async () => {
-    setLoading(true);
-    const { data, error } = await supabase.from('marcas').select('*').order('nome');
-    if (!error && data) setMarcasList(data);
-    setLoading(false);
-  };
+  const usersList = usersQuery.data ?? [];
+  const clientesList = clientesQuery.data ?? [];
+  const familiasList = familiasQuery.data ?? [];
+  const marcasList = marcasQuery.data ?? [];
+  const produtosList = produtosQuery.data ?? [];
+  const zonaOptions = zonasQuery.data ?? [];
+  const pesquisasList = pesquisasQuery.data ?? [];
+  const loadingPesquisas = pesquisasQuery.isFetching;
 
-  const loadProdutos = async () => {
-    setLoading(true);
-    const { data, error } = await supabase
-      .from('produtos')
-      .select('*, familias(nome), marcas(nome)')
-      .order('nome');
-    if (!error && data) setProdutosList(data);
-    setLoading(false);
-  };
-
-  // Load all pesquisas (Module 2)
-  const loadPesquisas = async () => {
-    setLoadingPesquisas(true);
-    try {
-      let query = supabase.from('pesquisas').select(`
-        id, data_hora, latitude, longitude, gps_precisao, usuario_id, cliente_id,
-        clientes (id, nome_cliente, codigo_cliente, canal, subcanal, zona),
-        perfis:usuario_id (id, nome, username),
-        pesquisa_itens (
-          id, produto_id, estoque, unidade_medida, preco_unidade, preco_caixa_varejo, preco_caixa_atacado, observacao,
-          produtos (id, nome, familia_id, familias:familia_id(nome), marca_id, marcas:marca_id(nome))
-        )
-      `);
-
-      if (profile?.regra === 'Gerente') {
-        const { data: teamData } = await supabase
-          .from('perfis')
-          .select('id, canal')
-          .eq('regra', 'Vendedor');
-        const teamIds = (teamData || []).filter((user) => mesmoCanal(user.canal, profile.canal)).map((user) => user.id);
-        if (teamIds.length > 0) {
-          query = query.in('usuario_id', teamIds);
-        } else {
-          setPesquisasList([]);
-          setLoadingPesquisas(false);
-          return;
-        }
-      }
-
-      const { data, error } = await query.order('data_hora', { ascending: false });
-
-      if (error) throw error;
-      setPesquisasList(data || []);
-    } catch (err: any) {
-      console.error('Error loading pesquisas:', err);
-      triggerNotification('error', `Erro ao carregar pesquisas: ${err.message || err}`);
-    } finally {
-      setLoadingPesquisas(false);
-    }
-  };
+  const loadUsers = () => { void queryClient.invalidateQueries({ queryKey: ['admin', 'users'] }); };
+  const loadClientes = () => { void queryClient.invalidateQueries({ queryKey: ['admin', 'clientes'] }); };
+  const loadFamilias = () => { void queryClient.invalidateQueries({ queryKey: ['admin', 'familias'] }); };
+  const loadMarcas = () => { void queryClient.invalidateQueries({ queryKey: ['admin', 'marcas'] }); };
+  const loadProdutos = () => { void queryClient.invalidateQueries({ queryKey: ['admin', 'produtos'] }); };
+  const loadZonas = () => { void queryClient.invalidateQueries({ queryKey: ['admin', 'zonas'] }); };
+  const loadPesquisas = () => { void queryClient.invalidateQueries({ queryKey: ['admin', 'pesquisas'] }); };
 
   // Load research history for a specific client (Module 2)
   const loadClientHistory = async (clientId: string) => {
@@ -386,6 +319,7 @@ export const AdminDashboard: React.FC = () => {
       setSelectedClientDetails(updatedClient);
       
       loadClientes();
+      loadZonas();
     } catch (err: any) {
       console.error(err);
       triggerNotification('error', `Erro ao atualizar cliente: ${err.message || err}`);
@@ -407,42 +341,22 @@ export const AdminDashboard: React.FC = () => {
     };
   }, []);
 
-  // Switch tab and load data (Module 2 updated)
   useEffect(() => {
     setSearchQuery('');
-    if (activeTab === 'pesquisas') {
-      loadPesquisas();
-      loadClientes();
-      loadUsers();
-      loadFamilias();
-      loadMarcas();
-      loadProdutos();
-    } else if (activeTab === 'usuarios') {
-      loadUsers();
-      loadZonas();
-    } else if (activeTab === 'clientes') {
-      loadClientes();
-      loadZonas();
-    } else if (activeTab === 'familias') {
-      loadFamilias();
-    } else if (activeTab === 'marcas') {
-      loadMarcas();
-    } else if (activeTab === 'produtos') {
-      loadFamilias();
-      loadMarcas();
-      loadProdutos();
-    }
+    setClientSearch('');
   }, [activeTab]);
 
-  // Debounced server-side search for clients in Clientes tab
   useEffect(() => {
-    if (activeTab === 'clientes') {
-      const delayDebounceFn = setTimeout(() => {
-        loadClientes(searchQuery);
-      }, 400); // 400ms debounce
-      return () => clearTimeout(delayDebounceFn);
-    }
+    if (activeTab !== 'clientes') return;
+    const timer = window.setTimeout(() => setClientSearch(searchQuery.trim()), 400);
+    return () => window.clearTimeout(timer);
   }, [searchQuery, activeTab]);
+
+  useEffect(() => {
+    if (!pesquisasQuery.error) return;
+    const message = pesquisasQuery.error instanceof Error ? pesquisasQuery.error.message : 'falha ao consultar';
+    toast.error(`Erro ao carregar pesquisas: ${message}`);
+  }, [pesquisasQuery.error]);
 
   // --- SUBMIT HANDLERS ---
   // Create User (Sign Up in Supabase Auth & insertion in Public Profiles)
@@ -539,6 +453,7 @@ export const AdminDashboard: React.FC = () => {
       setCliZona('');
       setCliAtivo(true);
       loadClientes();
+      loadZonas();
     } catch (err: any) {
       triggerNotification('error', `Erro ao salvar cliente: ${err.message || err}`);
     } finally {
@@ -561,7 +476,8 @@ export const AdminDashboard: React.FC = () => {
         try {
           const ab = evt.target?.result;
           if (!ab) throw new Error('Falha ao ler o arquivo.');
-          
+
+          const XLSX = await import('xlsx');
           const wb = XLSX.read(ab, { type: 'array' });
           const sheetName = wb.SheetNames[0];
           const ws = wb.Sheets[sheetName];
@@ -648,6 +564,7 @@ export const AdminDashboard: React.FC = () => {
           const skippedNote = skipped > 0 ? ` ${skipped} linhas foram ignoradas por falta de código, nome ou zona.` : '';
           triggerNotification('success', `Importação concluída! ${finalBatch.length} clientes adicionados/atualizados.${skippedNote}`);
           loadClientes();
+          loadZonas();
         } catch (err: any) {
           console.error(err);
           triggerNotification('error', `Erro ao processar planilha: ${err.message || err}`);
@@ -1014,11 +931,13 @@ export const AdminDashboard: React.FC = () => {
     setCurrentPagePesquisas(1);
   };
 
-  const handleExportExcel = () => {
+  const handleExportExcel = async () => {
     if (filteredPesquisas.length === 0) {
-      alert('Nenhum resultado filtrado para exportar.');
+      toast.error('Nenhum resultado filtrado para exportar.');
       return;
     }
+
+    const XLSX = await import('xlsx');
 
     // 1. Prepare Pesquisas Sheet Data (Visitas)
     const pesquisasData = filteredPesquisas.map(p => ({
@@ -1250,7 +1169,7 @@ export const AdminDashboard: React.FC = () => {
           ].filter(tab => tab.visible).map((tab) => (
             <button
               key={tab.id}
-              onClick={() => setActiveTab(tab.id as TabType)}
+              onClick={() => openTab(tab.id as TabType)}
               className="btn btn-secondary"
               style={{
                 width: '100%',
@@ -1261,17 +1180,17 @@ export const AdminDashboard: React.FC = () => {
                 fontWeight: '700',
                 borderRadius: 'var(--border-radius-md)',
                 backgroundColor: activeTab === tab.id ? 'var(--primary)' : 'transparent',
-                color: activeTab === tab.id ? '#ffffff' : 'var(--text-secondary)',
+                color: activeTab === tab.id ? 'var(--on-primary)' : 'var(--text-secondary)',
                 border: 'none',
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'flex-start',
                 gap: '12px',
                 transition: 'all var(--transition-normal)',
-                boxShadow: activeTab === tab.id ? '0 4px 10px rgba(16, 185, 129, 0.25)' : 'none',
+                boxShadow: activeTab === tab.id ? 'var(--shadow-primary)' : 'none',
               }}
             >
-              <span style={{ color: activeTab === tab.id ? '#ffffff' : 'var(--primary)', display: 'flex', alignItems: 'center' }}>
+              <span style={{ color: activeTab === tab.id ? 'var(--on-primary)' : 'var(--primary)', display: 'flex', alignItems: 'center' }}>
                 {tab.icon}
               </span>
               <span>{tab.label}</span>
@@ -1359,25 +1278,6 @@ export const AdminDashboard: React.FC = () => {
         {/* Content Container */}
         <div className="admin-content">
           
-          {/* Notifications */}
-          {successMsg && (
-            <div className="toast toast-success" style={{ position: 'relative', bottom: 'auto', left: 'auto', transform: 'none', width: '100%', marginBottom: '16px' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                <Check size={18} />
-                <span>{successMsg}</span>
-              </div>
-            </div>
-          )}
-
-          {errorMsg && (
-            <div className="toast toast-danger" style={{ position: 'relative', bottom: 'auto', left: 'auto', transform: 'none', width: '100%', marginBottom: '16px' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                <AlertCircle size={18} />
-                <span>{errorMsg}</span>
-              </div>
-            </div>
-          )}
-
           {/* TAB CONTENT */}
 
           {/* 0. TAB PESQUISAS (Module 2) */}
@@ -1568,7 +1468,7 @@ export const AdminDashboard: React.FC = () => {
                 <button 
                   onClick={handleExportExcel}
                   className="btn btn-secondary"
-                  style={{ width: 'auto', minHeight: '34px', height: '34px', padding: '0 12px', fontSize: '0.8rem', display: 'flex', gap: '6px', backgroundColor: 'var(--success-light)', color: 'var(--success)', borderColor: 'rgba(16, 185, 129, 0.2)' }}
+                  style={{ width: 'auto', minHeight: 'var(--touch-min)', height: 'var(--touch-min)', padding: '0 var(--space-3)', fontSize: 'var(--text-sm)', display: 'flex', gap: '6px', backgroundColor: 'var(--success-light)', color: 'var(--success)', borderColor: 'var(--primary-light)' }}
                   title="Exportar para Excel"
                 >
                   <FileSpreadsheet size={14} /> Exportar Excel
@@ -1582,10 +1482,8 @@ export const AdminDashboard: React.FC = () => {
               </div>
             </div>
 
-            {loadingPesquisas ? (
-              <div style={{ display: 'flex', justifyContent: 'center', padding: '32px' }}>
-                <RefreshCw className="spin" size={24} color="var(--primary)" />
-              </div>
+            {pesquisasQuery.isPending ? (
+              <SkeletonList rows={5} />
             ) : filteredPesquisas.length === 0 ? (
               <p className="text-muted text-sm text-center py-4">Nenhuma pesquisa correspondente encontrada.</p>
             ) : (
@@ -1783,7 +1681,9 @@ export const AdminDashboard: React.FC = () => {
               />
             </div>
             <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', maxHeight: '300px', overflowY: 'auto' }}>
-              {filteredUsers.length === 0 ? (
+              {usersQuery.isPending ? (
+                <SkeletonList rows={4} />
+              ) : filteredUsers.length === 0 ? (
                 <p className="text-muted text-sm text-center py-2">Nenhum usuário cadastrado.</p>
               ) : (
                 filteredUsers.map((u: any) => {
@@ -2003,7 +1903,9 @@ export const AdminDashboard: React.FC = () => {
               />
             </div>
             <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', maxHeight: '300px', overflowY: 'auto' }}>
-              {filteredClientes.length === 0 ? (
+              {clientesQuery.isPending ? (
+                <SkeletonList rows={4} />
+              ) : filteredClientes.length === 0 ? (
                 <p className="text-muted text-sm text-center py-2">Nenhum cliente cadastrado.</p>
               ) : (
                 filteredClientes.map((c: any) => (
@@ -2082,7 +1984,9 @@ export const AdminDashboard: React.FC = () => {
               />
             </div>
             <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', maxHeight: '300px', overflowY: 'auto' }}>
-              {filteredFamilias.length === 0 ? (
+              {familiasQuery.isPending ? (
+                <SkeletonList rows={4} />
+              ) : filteredFamilias.length === 0 ? (
                 <p className="text-muted text-sm text-center py-2">Nenhuma família cadastrada.</p>
               ) : (
                 filteredFamilias.map((f: any) => (
@@ -2165,7 +2069,9 @@ export const AdminDashboard: React.FC = () => {
               />
             </div>
             <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', maxHeight: '300px', overflowY: 'auto' }}>
-              {filteredMarcas.length === 0 ? (
+              {marcasQuery.isPending ? (
+                <SkeletonList rows={4} />
+              ) : filteredMarcas.length === 0 ? (
                 <p className="text-muted text-sm text-center py-2">Nenhuma marca cadastrada.</p>
               ) : (
                 filteredMarcas.map((m: any) => (
@@ -2281,7 +2187,9 @@ export const AdminDashboard: React.FC = () => {
               />
             </div>
             <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', maxHeight: '300px', overflowY: 'auto' }}>
-              {filteredProdutos.length === 0 ? (
+              {produtosQuery.isPending ? (
+                <SkeletonList rows={4} />
+              ) : filteredProdutos.length === 0 ? (
                 <p className="text-muted text-sm text-center py-2">Nenhum produto cadastrado.</p>
               ) : (
                 filteredProdutos.map((p: any) => (
@@ -2838,9 +2746,7 @@ export const AdminDashboard: React.FC = () => {
             {clientSubTab === 'historico' && (
               <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
                 {loadingClientHistory ? (
-                  <div style={{ display: 'flex', justifyContent: 'center', padding: '24px' }}>
-                    <RefreshCw className="spin" size={20} color="var(--primary)" />
-                  </div>
+                  <SkeletonList rows={3} height={48} />
                 ) : clientHistory.length === 0 ? (
                   <p className="text-muted text-sm text-center py-4">Nenhuma pesquisa realizada para este cliente.</p>
                 ) : (
@@ -3073,3 +2979,9 @@ export const AdminDashboard: React.FC = () => {
     </div>
   );
 };
+
+export const AdminDashboard: React.FC = () => (
+  <QueryClientProvider client={adminQueryClient}>
+    <AdminDashboardScreen />
+  </QueryClientProvider>
+);

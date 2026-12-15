@@ -1,4 +1,5 @@
 import React, { createContext, useContext, useEffect, useState } from 'react';
+import { withViewTransition } from '../services/nativeUi';
 import type { User } from '@supabase/supabase-js';
 import { supabase, formatUsernameToEmail } from '../services/supabase';
 
@@ -112,21 +113,17 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           
           try {
             setLoading(true);
-            if (session) {
-              setUser(session.user);
-              const prof = await fetchProfile(session.user.id);
+            const prof = session ? await fetchProfile(session.user.id) : null;
+            const commit = () => {
+              setUser(session?.user ?? null);
               setProfile(prof);
-            } else {
-              setUser(null);
-              setProfile(null);
-            }
+              if (active) setLoading(false);
+            };
+            if (event === 'SIGNED_IN' || event === 'SIGNED_OUT') withViewTransition(commit);
+            else commit();
           } catch (err) {
             console.error('[AuthContext] Error in onAuthStateChange callback:', err);
-          } finally {
-            if (active) {
-              console.log('[AuthContext] Finished onAuthStateChange callback, setting loading to false');
-              setLoading(false);
-            }
+            if (active) setLoading(false);
           }
         }
       );

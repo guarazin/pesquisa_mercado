@@ -100,9 +100,12 @@ function ensureMigrated() {
   return migration;
 }
 
+export function queryPendingSurveys(): Promise<PendingSurvey[]> {
+  return ensureMigrated().then(() => offlineDb.pendingSurveys.toArray());
+}
+
 export async function listPendingSurveys(): Promise<PendingSurvey[]> {
-  await ensureMigrated();
-  return offlineDb.pendingSurveys.toArray();
+  return queryPendingSurveys();
 }
 
 export async function enqueuePendingSurvey(survey: PendingSurvey): Promise<PendingSurvey[]> {

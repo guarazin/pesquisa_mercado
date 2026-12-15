@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { useAuth } from '../context/AuthContext';
-import { Lock, User, AlertCircle } from 'lucide-react';
+import { Lock, RefreshCw, User, AlertCircle } from 'lucide-react';
 import { ThemeToggle } from '../components/ThemeToggle';
 import { InstallPwaButton } from '../components/InstallPwaButton';
 
@@ -54,7 +54,7 @@ export const Login: React.FC = () => {
         flexDirection: 'column', 
         justifyContent: 'center', 
         minHeight: '100dvh', 
-        paddingBottom: '32px',
+        paddingBottom: 'var(--space-8)',
         position: 'relative',
         overflow: 'hidden'
       }}
@@ -67,7 +67,7 @@ export const Login: React.FC = () => {
         width: '300px',
         height: '300px',
         borderRadius: '50%',
-        background: 'radial-gradient(circle, rgba(16,185,129,0.12) 0%, rgba(0,0,0,0) 70%)',
+        background: 'radial-gradient(circle, var(--primary-light) 0%, transparent 70%)',
         zIndex: 0,
         pointerEvents: 'none'
       }} />
@@ -78,7 +78,7 @@ export const Login: React.FC = () => {
         width: '350px',
         height: '350px',
         borderRadius: '50%',
-        background: 'radial-gradient(circle, rgba(16,185,129,0.08) 0%, rgba(0,0,0,0) 70%)',
+        background: 'radial-gradient(circle, var(--primary-glow) 0%, transparent 70%)',
         zIndex: 0,
         pointerEvents: 'none'
       }} />
@@ -86,8 +86,8 @@ export const Login: React.FC = () => {
       {/* Theme Toggle Positioned Top Right */}
       <div style={{ 
         position: 'absolute', 
-        top: '20px', 
-        right: '20px', 
+        top: 'calc(var(--space-5) + env(safe-area-inset-top))',
+        right: 'var(--space-5)', 
         zIndex: 10 
       }}>
         <ThemeToggle />
@@ -113,11 +113,11 @@ export const Login: React.FC = () => {
                 maxWidth: '100%', 
                 maxHeight: '100%', 
                 objectFit: 'contain',
-                filter: 'drop-shadow(0px 4px 12px rgba(16, 185, 129, 0.4))'
+                filter: 'drop-shadow(0px 4px 12px var(--primary-glow))'
               }} 
             />
           </div>
-          <h1 style={{ fontSize: '2.25rem', letterSpacing: '-0.03em', margin: '0 0 4px 0', fontWeight: '800' }}>
+          <h1 style={{ fontSize: 'var(--text-display)', letterSpacing: 'var(--tracking-tight)', margin: '0 0 var(--space-1) 0', fontWeight: '800' }}>
             Guara<span style={{ color: 'var(--primary)' }}>camp</span>
           </h1>
           <p className="text-secondary text-sm font-semibold" style={{ letterSpacing: '0.05em', textTransform: 'uppercase', opacity: 0.85 }}>
@@ -126,7 +126,7 @@ export const Login: React.FC = () => {
         </div>
 
         {/* Login Card with Glassmorphism */}
-        <div className="glass-panel" style={{ padding: '28px', borderRadius: 'var(--border-radius-lg)', boxShadow: 'var(--glass-shadow)', margin: '0 4px' }}>
+        <div className="glass-panel" style={{ padding: 'var(--space-6)', borderRadius: 'var(--border-radius-lg)', boxShadow: 'var(--glass-shadow)', margin: '0 var(--space-1)' }}>
           <h2 style={{ fontSize: '1.35rem', marginBottom: '22px', textAlign: 'left', fontWeight: '700' }}>
             Acesso à Plataforma
           </h2>
@@ -205,16 +205,7 @@ export const Login: React.FC = () => {
             >
               {isSubmitting ? (
                 <>
-                  <svg className="spin" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" style={{ marginRight: '4px' }}>
-                    <line x1="12" y1="2" x2="12" y2="6"></line>
-                    <line x1="12" y1="18" x2="12" y2="22"></line>
-                    <line x1="4.93" y1="4.93" x2="7.76" y2="7.76"></line>
-                    <line x1="16.24" y1="16.24" x2="19.07" y2="19.07"></line>
-                    <line x1="2" y1="12" x2="6" y2="12"></line>
-                    <line x1="18" y1="12" x2="22" y2="12"></line>
-                    <line x1="4.93" y1="19.07" x2="7.76" y2="16.24"></line>
-                    <line x1="16.24" y1="7.76" x2="19.07" y2="4.93"></line>
-                  </svg>
+                  <RefreshCw className="spin" size={18} />
                   Autenticando...
                 </>
               ) : 'Entrar'}

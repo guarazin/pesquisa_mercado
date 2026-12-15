@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Download, Share, X } from 'lucide-react';
+import { useOverlayBack } from '../services/nativeUi';
 
 interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
@@ -35,6 +36,8 @@ export const InstallPwaButton: React.FC<{ variant?: InstallVariant }> = ({ varia
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [waitingBrowser, setWaitingBrowser] = useState(false);
   const ios = isIosDevice();
+
+  useOverlayBack(confirmOpen, () => setConfirmOpen(false));
 
   useEffect(() => {
     const syncPrompt = () => {

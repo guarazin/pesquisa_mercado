@@ -1,5 +1,6 @@
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
+import { visualizer } from 'rollup-plugin-visualizer'
 import { VitePWA } from 'vite-plugin-pwa'
 
 // https://vite.dev/config/
@@ -16,12 +17,16 @@ export default defineConfig({
       workbox: {
         clientsClaim: true,
         skipWaiting: true,
+        globPatterns: ['**/*.{js,css,html,woff2}'],
+        // react-*.js é o runtime do Motion, separado do painel. O vendedor não precisa baixar isso.
+        globIgnores: ['**/xlsx-*.js', '**/AdminDashboard-*.js', '**/motionFeatures-*.js', '**/react-*.js'],
+        importScripts: ['pending-sync.js'],
       },
       manifest: {
         name: 'Guaracamp Pesquisa de Mercado',
         short_name: 'Guaracamp Pesquisa',
         description: 'Plataforma de Pesquisa de Mercado para equipes de vendas externas',
-        theme_color: '#0f172a',
+        theme_color: '#0b0f19',
         background_color: '#ffffff',
         display: 'standalone',
         orientation: 'portrait',
@@ -42,6 +47,13 @@ export default defineConfig({
           },
         ],
       },
-    })
+    }),
+    visualizer({
+      filename: 'bundle-stats.html',
+      gzipSize: true,
+      brotliSize: true,
+      template: 'treemap',
+      open: false,
+    }),
   ],
 })

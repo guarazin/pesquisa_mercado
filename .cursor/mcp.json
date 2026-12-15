@@ -1,0 +1,15 @@
+{
+  "mcpServers": {
+    "context7": {
+      "command": "npx",
+      "args": ["-y", "@upstash/context7-mcp"]
+    },
+    "playwright": {
+      "command": "npx",
+      "args": ["@playwright/mcp@latest", "--device", "Pixel 7"]
+    },
+    "supabase": {
+      "url": "https://mcp.supabase.com/mcp?project_ref=qwwzpzojkkgvkbvzhgpy&read_only=true"
+    }
+  }
+}

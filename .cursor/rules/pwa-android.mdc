@@ -1,0 +1,61 @@
+---
+description: Regras do PWA Pesquisa de Mercado (Android, React 19, Supabase, Dexie)
+alwaysApply: true
+---
+
+# Contexto
+- PWA instalável usado SOMENTE em Android (Chrome). Não gastar esforço com iOS/Safari.
+- Stack: React 19, TypeScript 6, Vite 8, CSS próprio (src/theme.css), Lucide, SheetJS, vite-plugin-pwa + Workbox, Dexie 4, Supabase direto do navegador (sem backend próprio).
+- Usuários: vendedores no celular, muitas vezes sem internet e com aparelhos Android intermediários. Admin e gerente usam o painel (AdminDashboard).
+
+# Prioridades (nesta ordem)
+1. Performance em Android intermediário.
+2. Funcionar offline sem perder nenhuma pesquisa.
+3. Fluidez e animação leves.
+4. Visual bonito e consistente.
+
+# Performance
+- Carregar SheetJS (xlsx) somente com import() dinâmico, quando o usuário importar ou exportar.
+- Usar React.lazy + Suspense por tela e por papel: AdminDashboard não entra no pacote do vendedor e PesquisaFluxo não entra no pacote do admin.
+- Listas grandes com @tanstack/react-virtual.
+- Leituras do Supabase no painel com @tanstack/react-query, selecionando apenas as colunas necessárias e usando paginação.
+- Usar dexie-react-hooks (useLiveQuery) para dados vindos do Dexie.
+- Fonte self-hosted via @fontsource-variable/inter. Sem fontes de CDN.
+- Antes de adicionar qualquer dependência, informar o tamanho dela no bundle. Preferir soluções nativas ou CSS.
+- Verificar o impacto com rollup-plugin-visualizer e Lighthouse em modo mobile.
+
+# Animação e fluidez
+- Animar apenas transform e opacity. Duração entre 150 ms e 300 ms.
+- Respeitar prefers-reduced-motion.
+- Transição entre telas com document.startViewTransition quando disponível.
+- Skeleton em vez de spinner para carregamento de conteúdo.
+- Motion (motion/react) somente com LazyMotion e o componente m, e só onde CSS puro não resolver.
+- Feedback ao toque: estado :active com leve escala e navigator.vibrate(10) em ações importantes (salvar, enviar).
+- Avisos com Sonner. Bottom sheets e seletores com Vaul.
+
+# Estilo
+- Manter o CSS próprio. NÃO introduzir Tailwind, shadcn ou biblioteca de componentes visuais.
+- Tudo via variáveis CSS (tokens) em theme.css: cores, raios, sombras, espaçamento, tipografia. Nada de cor fixa solta nos componentes.
+- Manter o tema claro/escuro existente (localStorage app_theme). Atualizar a meta theme-color quando o tema mudar.
+- Alvos de toque com no mínimo 44 px. Usar env(safe-area-inset-*), overscroll-behavior: contain e touch-action adequado.
+- Ícones apenas com Lucide, tamanho e traço consistentes.
+
+# Android / PWA
+- Botão de instalar com o evento beforeinstallprompt.
+- Tratar o botão Voltar do Android: sheets, drawers e modais devem fechar com o Voltar (usar history/popstate) em vez de sair do app.
+- Chamar navigator.storage.persist() para o Android não apagar o Dexie por falta de espaço.
+- Reenvio de pesquisas pendentes: Workbox BackgroundSync quando possível, mais reenvio no evento online e ao abrir o app.
+- Mostrar contador de pesquisas pendentes e status de sincronização na interface.
+- Manifest com ícones maskable, theme_color, background_color, display standalone e orientation portrait.
+
+# Regras de negócio (NÃO alterar sem pedido explícito)
+- Papéis: Administrador vê tudo; Gerente só o canal dele; Vendedor só a carteira dele.
+- Canais: Oeste, Oeste 2 (são diferentes), Baixada, Autosserviço, Parceiro e Balcão.
+- Fluxo offline (pendingSurveys e catalogs no Dexie) e as funções do Supabase (criar_usuario, editar_usuario, definir_carteiras, listar_zonas) não podem quebrar.
+- Nunca colocar service role key no código. Apenas VITE_SUPABASE_URL e VITE_SUPABASE_ANON_KEY.
+
+# Forma de trabalhar
+- Mudanças pequenas e testáveis, uma etapa por vez. Rodar npm run build e o Oxlint ao final de cada etapa.
+- Não refatorar o que não foi pedido.
+- Consultar a documentação atual via Context7 antes de usar API de React 19, Vite 8, Dexie 4, Motion, TanStack, Sonner e Vaul.
+- Para conferir telas, usar o Playwright com viewport de celular.

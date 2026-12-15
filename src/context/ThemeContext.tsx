@@ -34,6 +34,7 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       root.setAttribute('data-theme', 'dark');
     }
     localStorage.setItem('app_theme', theme);
+    document.querySelector('meta[name="theme-color"]')?.setAttribute('content', theme === 'light' ? '#f8fafc' : '#0b0f19');
   }, [theme]);
 
   const toggleTheme = () => {
