@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useAuth, type UserRole } from '../context/AuthContext';
-import { supabase, SELLER_CHANNELS, getMatchingSubcanais } from '../services/supabase';
+import { supabase, SELLER_CHANNELS, normalizeCarteira, uniqueCarteiras } from '../services/supabase';
+import { CarteiraPicker } from '../components/CarteiraPicker';
 import * as XLSX from 'xlsx';
 import { ThemeToggle } from '../components/ThemeToggle';
 import { InstallPwaButton } from '../components/InstallPwaButton';
@@ -45,6 +46,8 @@ export const AdminDashboard: React.FC = () => {
   const [cliNome, setCliNome] = useState('');
   const [cliCanal, setCliCanal] = useState('');
   const [cliSubcanal, setCliSubcanal] = useState('');
+  const [cliZona, setCliZona] = useState('');
+  const [zonaOptions, setZonaOptions] = useState<string[]>([]);
   const [cliAtivo, setCliAtivo] = useState(true);
   const [importingExcel, setImportingExcel] = useState(false);
 
@@ -67,8 +70,11 @@ export const AdminDashboard: React.FC = () => {
   const [editField2, setEditField2] = useState('');
   const [editField3, setEditField3] = useState('');
   const [editField4, setEditField4] = useState('');
+  const [editField5, setEditField5] = useState('');
   const [editCheck, setEditCheck] = useState(false);
   const [editUserCanal, setEditUserCanal] = useState('');
+  const [userCarteiras, setUserCarteiras] = useState<string[]>([]);
+  const [editUserCarteiras, setEditUserCarteiras] = useState<string[]>([]);
   const [editUserGerenteId, setEditUserGerenteId] = useState('');
 
   // --- MODULO 2: NEW STATES ---
@@ -84,6 +90,7 @@ export const AdminDashboard: React.FC = () => {
   const [clientEditCodigo, setClientEditCodigo] = useState('');
   const [clientEditCanal, setClientEditCanal] = useState('');
   const [clientEditSubcanal, setClientEditSubcanal] = useState('');
+  const [clientEditZona, setClientEditZona] = useState('');
   const [clientEditAtivo, setClientEditAtivo] = useState(true);
 
   // Pesquisas tab lists & pagination states
@@ -177,6 +184,20 @@ export const AdminDashboard: React.FC = () => {
     setLoading(false);
   };
 
+  const loadZonas = async () => {
+    const { data, error } = await supabase.rpc('listar_zonas');
+    if (!error && Array.isArray(data)) {
+      setZonaOptions(uniqueCarteiras(data.map((row: string | { zona?: string; listar_zonas?: string }) =>
+        typeof row === 'string' ? row : row.zona || row.listar_zonas
+      )));
+      return;
+    }
+    const fallback = await supabase.from('clientes').select('zona').not('zona', 'is', null).limit(5000);
+    if (!fallback.error && fallback.data) {
+      setZonaOptions(uniqueCarteiras(fallback.data.map((row: { zona?: string | null }) => row.zona)));
+    }
+  };
+
   const loadClientes = async (searchVal?: string) => {
     setLoading(true);
     try {
@@ -186,15 +207,12 @@ export const AdminDashboard: React.FC = () => {
         // Fetch channels of their vendedores
         const { data: teamData } = await supabase
           .from('perfis')
-          .select('canal')
-          .eq('gerente_id', profile.id)
-          .not('canal', 'is', null);
+          .select('carteiras')
+          .eq('gerente_id', profile.id);
         
-        const teamChannels = Array.from(new Set((teamData || []).map(u => u.canal).filter(Boolean)));
-        if (teamChannels.length > 0) {
-          // Map team channels to their corresponding subchannels
-          const teamSubchannels = teamChannels.flatMap(c => getMatchingSubcanais(c));
-          query = query.in('subcanal', teamSubchannels);
+        const teamCarteiras = uniqueCarteiras((teamData || []).flatMap((user: { carteiras?: string[] | null }) => user.carteiras || []));
+        if (teamCarteiras.length > 0) {
+          query = query.in('zona', teamCarteiras);
         } else {
           setClientesList([]);
           setLoading(false);
@@ -248,7 +266,7 @@ export const AdminDashboard: React.FC = () => {
     try {
       let query = supabase.from('pesquisas').select(`
         id, data_hora, latitude, longitude, gps_precisao, usuario_id, cliente_id,
-        clientes (id, nome_cliente, codigo_cliente, canal, subcanal),
+        clientes (id, nome_cliente, codigo_cliente, canal, subcanal, zona),
         perfis:usuario_id (id, nome, username),
         pesquisa_itens (
           id, produto_id, estoque, unidade_medida, preco_unidade, preco_caixa_varejo, preco_caixa_atacado, observacao,
@@ -326,6 +344,7 @@ export const AdminDashboard: React.FC = () => {
     setClientEditCodigo(client.codigo_cliente || '');
     setClientEditCanal(client.canal || '');
     setClientEditSubcanal(client.subcanal || '');
+    setClientEditZona(client.zona || '');
     setClientEditAtivo(client.ativo ?? true);
     loadClientHistory(client.id);
   };
@@ -344,6 +363,7 @@ export const AdminDashboard: React.FC = () => {
           codigo_cliente: clientEditCodigo.trim().toUpperCase(),
           canal: clientEditCanal.trim(),
           subcanal: clientEditSubcanal.trim(),
+          zona: normalizeCarteira(clientEditZona),
           ativo: clientEditAtivo,
           editado_por: updatedUser,
           editado_em: now
@@ -360,6 +380,7 @@ export const AdminDashboard: React.FC = () => {
         codigo_cliente: clientEditCodigo.trim().toUpperCase(),
         canal: clientEditCanal.trim(),
         subcanal: clientEditSubcanal.trim(),
+        zona: normalizeCarteira(clientEditZona),
         ativo: clientEditAtivo,
         editado_por: updatedUser,
         editado_em: now
@@ -400,8 +421,10 @@ export const AdminDashboard: React.FC = () => {
       loadProdutos();
     } else if (activeTab === 'usuarios') {
       loadUsers();
+      loadZonas();
     } else if (activeTab === 'clientes') {
       loadClientes();
+      loadZonas();
     } else if (activeTab === 'familias') {
       loadFamilias();
     } else if (activeTab === 'marcas') {
@@ -453,6 +476,20 @@ export const AdminDashboard: React.FC = () => {
         throw error;
       }
 
+      if (userRegra === 'Vendedor') {
+        const { data: created, error: createdError } = await supabase
+          .from('perfis')
+          .select('id')
+          .eq('username', targetUsername)
+          .single();
+        if (createdError) throw createdError;
+        const { error: carteiraError } = await supabase.rpc('definir_carteiras', {
+          p_user_id: created.id,
+          p_carteiras: uniqueCarteiras(userCarteiras)
+        });
+        if (carteiraError) throw carteiraError;
+      }
+
       triggerNotification('success', `Usuário "${userNome}" criado com sucesso!`);
       // Reset form
       setUserNome('');
@@ -461,6 +498,7 @@ export const AdminDashboard: React.FC = () => {
       setUserRegra('Vendedor');
       setUserCanal('');
       setUserGerenteId('');
+      setUserCarteiras([]);
       loadUsers();
     } catch (err: any) {
       triggerNotification('error', `Erro ao criar usuário: ${err.message || err}`);
@@ -472,8 +510,8 @@ export const AdminDashboard: React.FC = () => {
   // Create Cliente
   const handleCreateCliente = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!cliCodigo.trim() || !cliNome.trim() || !cliCanal.trim() || !cliSubcanal.trim()) {
-      triggerNotification('error', 'Preencha todos os campos do cliente.');
+    if (!cliCodigo.trim() || !cliNome.trim() || !cliCanal.trim() || !cliSubcanal.trim() || !cliZona.trim()) {
+      triggerNotification('error', 'Preencha código, nome, canal, subcanal e zona.');
       return;
     }
 
@@ -484,6 +522,7 @@ export const AdminDashboard: React.FC = () => {
         nome_cliente: cliNome.trim(),
         canal: cliCanal.trim(),
         subcanal: cliSubcanal.trim(),
+        zona: normalizeCarteira(cliZona),
         ativo: cliAtivo,
         criado_por: profile?.nome || 'Sistema'
       });
@@ -495,6 +534,7 @@ export const AdminDashboard: React.FC = () => {
       setCliNome('');
       setCliCanal('');
       setCliSubcanal('');
+      setCliZona('');
       setCliAtivo(true);
       loadClientes();
     } catch (err: any) {
@@ -533,36 +573,56 @@ export const AdminDashboard: React.FC = () => {
             return;
           }
 
+          const cleanHeader = (rows[0] || []).map((cell) =>
+            String(cell || '')
+              .trim()
+              .toLowerCase()
+              .normalize('NFD')
+              .replace(/[\u0300-\u036f]/g, '')
+              .replace(/\s+/g, '')
+          );
+          const columnIndex = (...names: string[]) => cleanHeader.findIndex((cell) => names.includes(cell));
+          const headerCodigo = columnIndex('codigo', 'codigocliente');
+          const headerNome = columnIndex('nome', 'nomecliente', 'clientenome');
+          const headerCanal = columnIndex('canal');
+          const headerSubcanal = columnIndex('subcanal');
+          const headerZona = columnIndex('zona', 'carteira');
+          const hasHeader = headerCodigo >= 0 && headerNome >= 0 && headerZona >= 0;
+          const codigoIdx = hasHeader ? headerCodigo : 0;
+          const nomeIdx = hasHeader ? headerNome : 1;
+          const canalIdx = hasHeader ? headerCanal : 2;
+          const subcanalIdx = hasHeader ? headerSubcanal : 3;
+          const zonaIdx = hasHeader ? headerZona : 4;
+          const startRow = hasHeader ? 1 : 0;
+
           const batchData: any[] = [];
-          // Skip header row (index 0) and iterate starting from row 1
-          for (let i = 1; i < rows.length; i++) {
+          let skipped = 0;
+          for (let i = startRow; i < rows.length; i++) {
             const row = rows[i];
             if (!row || row.length === 0) continue;
 
-            const rawCanal = row[0];       // Coluna A
-            const rawSubcanal = row[1];    // Coluna B
-            const rawCodigo = row[2];      // Coluna C
-            const rawNome = row[3];        // Coluna D
-            const rawAtivo = row[4] !== undefined 
-              ? (String(row[4]).toLowerCase() === 'true' || row[4] === 1 || row[4] === 'Sim' || row[4] === 'sim' || row[4] === 'ativo' || row[4] === true) 
-              : true;
-              
-            const codigo = rawCodigo !== undefined ? String(rawCodigo).trim().toUpperCase() : '';
-            const nome_cliente = rawNome !== undefined ? String(rawNome).trim() : '';
-            
-            if (codigo && nome_cliente) {
-              batchData.push({
-                codigo_cliente: codigo,
-                nome_cliente,
-                canal: (rawCanal !== undefined ? String(rawCanal).trim() : '') || 'Varejo',
-                subcanal: (rawSubcanal !== undefined ? String(rawSubcanal).trim() : '') || 'Outros',
-                ativo: rawAtivo
-              });
+            const readCell = (index: number) => (index >= 0 && row[index] !== undefined ? String(row[index]).trim() : '');
+            const codigo = readCell(codigoIdx).toUpperCase();
+            const nome_cliente = readCell(nomeIdx);
+            const zona = normalizeCarteira(readCell(zonaIdx));
+
+            if (!codigo || !nome_cliente || !zona) {
+              skipped += 1;
+              continue;
             }
+
+            batchData.push({
+              codigo_cliente: codigo,
+              nome_cliente,
+              canal: readCell(canalIdx) || 'Varejo',
+              subcanal: readCell(subcanalIdx) || 'Outros',
+              zona,
+              ativo: true
+            });
           }
 
           if (batchData.length === 0) {
-            triggerNotification('error', 'Nenhum cliente válido encontrado. Verifique se o arquivo possui dados nas colunas C (Código) e D (Nome).');
+            triggerNotification('error', 'Nenhum cliente válido encontrado. Use as colunas Código, Nome, Canal, Subcanal e Zona.');
             setImportingExcel(false);
             setLoading(false);
             return;
@@ -583,7 +643,8 @@ export const AdminDashboard: React.FC = () => {
 
           if (error) throw error;
 
-          triggerNotification('success', `Importação concluída! ${batchData.length} clientes adicionados/atualizados.`);
+          const skippedNote = skipped > 0 ? ` ${skipped} linhas foram ignoradas por falta de código, nome ou zona.` : '';
+          triggerNotification('success', `Importação concluída! ${finalBatch.length} clientes adicionados/atualizados.${skippedNote}`);
           loadClientes();
         } catch (err: any) {
           console.error(err);
@@ -614,11 +675,13 @@ export const AdminDashboard: React.FC = () => {
       setEditField3(''); // password remains blank
       setEditUserCanal(item.canal || '');
       setEditUserGerenteId(item.gerente_id || '');
+      setEditUserCarteiras(Array.isArray(item.carteiras) ? item.carteiras : []);
     } else if (type === 'clientes') {
       setEditName(item.nome_cliente);
       setEditField2(item.codigo_cliente);
       setEditField3(item.canal);
       setEditField4(item.subcanal);
+      setEditField5(item.zona || '');
       setEditCheck(item.ativo);
     } else if (type === 'familias') {
       setEditName(item.nome);
@@ -651,6 +714,12 @@ export const AdminDashboard: React.FC = () => {
         });
         if (error) throw error;
 
+        const { error: carteiraError } = await supabase.rpc('definir_carteiras', {
+          p_user_id: editingItem.data.id,
+          p_carteiras: editField2 === 'Vendedor' ? uniqueCarteiras(editUserCarteiras) : []
+        });
+        if (carteiraError) throw carteiraError;
+
         triggerNotification('success', 'Usuário atualizado com sucesso!');
         loadUsers();
       } 
@@ -662,6 +731,7 @@ export const AdminDashboard: React.FC = () => {
             codigo_cliente: editField2.trim().toUpperCase(),
             canal: editField3.trim(),
             subcanal: editField4.trim(),
+            zona: normalizeCarteira(editField5 || ''),
             ativo: editCheck,
             editado_por: profile?.nome || 'Sistema',
             editado_em: new Date().toISOString()
@@ -953,6 +1023,7 @@ export const AdminDashboard: React.FC = () => {
       'Nome Cliente': p.clientes?.nome_cliente || '',
       'Canal': p.clientes?.canal || '',
       'Subcanal': p.clientes?.subcanal || '',
+      'Zona': p.clientes?.zona || '',
       'Quantidade Itens': p.pesquisa_itens?.length || 0,
       'Latitude': p.latitude || '',
       'Longitude': p.longitude || '',
@@ -973,6 +1044,7 @@ export const AdminDashboard: React.FC = () => {
             'Nome Cliente': p.clientes?.nome_cliente || '',
             'Canal': p.clientes?.canal || '',
             'Subcanal': p.clientes?.subcanal || '',
+            'Zona': p.clientes?.zona || '',
             'Família': item.produtos?.familias?.nome || '',
             'Marca': item.produtos?.marcas?.nome || '',
             'Produto': item.produtos?.nome || '',
@@ -1637,8 +1709,10 @@ export const AdminDashboard: React.FC = () => {
                   <option value="Administrador">Administrador (Acesso Total)</option>
                 </select>
               </div>
-              {userRegra === 'Vendedor' && (
-                <div className="grid-2 animate-fade" style={{ gap: '12px' }}>
+                  {userRegra === 'Vendedor' && (
+                <div className="animate-fade" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                  <CarteiraPicker selected={userCarteiras} options={zonaOptions} onChange={setUserCarteiras} />
+                <div className="grid-2" style={{ gap: '12px' }}>
                   <div className="form-group">
                     <label className="form-label">Canal do Vendedor</label>
                     <select 
@@ -1665,6 +1739,7 @@ export const AdminDashboard: React.FC = () => {
                       ))}
                     </select>
                   </div>
+                </div>
                 </div>
               )}
               <button type="submit" className="btn btn-primary" disabled={loading}>
@@ -1715,6 +1790,7 @@ export const AdminDashboard: React.FC = () => {
                           {u.regra === 'Vendedor' && (
                             <>
                               {u.canal && ` • Canal: ${u.canal}`}
+                              {Array.isArray(u.carteiras) && u.carteiras.length > 0 && ` • Carteiras: ${u.carteiras.join(', ')}`}
                               {u.gerente_id && ` • Gerente: ${usersList.find((g: any) => g.id === u.gerente_id)?.nome || 'Carregando...'}`}
                             </>
                           )}
@@ -1815,6 +1891,16 @@ export const AdminDashboard: React.FC = () => {
                       />
                     </div>
                   </div>
+                  <div className="form-group">
+                    <label className="form-label">Zona (carteira)</label>
+                    <input
+                      type="text"
+                      className="input-field"
+                      placeholder="Ex: Carteira Centro"
+                      value={cliZona}
+                      onChange={e => setCliZona(e.target.value)}
+                    />
+                  </div>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '8px', margin: '4px 0' }}>
                     <input 
                       type="checkbox" 
@@ -1842,7 +1928,8 @@ export const AdminDashboard: React.FC = () => {
                   <code style={{ fontSize: '0.8rem', padding: '2px 4px', marginRight: '4px' }}>Código</code> 
                   <code style={{ fontSize: '0.8rem', padding: '2px 4px', marginRight: '4px' }}>Nome</code> 
                   <code style={{ fontSize: '0.8rem', padding: '2px 4px', marginRight: '4px' }}>Canal</code> 
-                  <code style={{ fontSize: '0.8rem', padding: '2px 4px' }}>Subcanal</code>.
+                  <code style={{ fontSize: '0.8rem', padding: '2px 4px', marginRight: '4px' }}>Subcanal</code>
+                  <code style={{ fontSize: '0.8rem', padding: '2px 4px' }}>Zona</code>.
                 </p>
 
                 <div style={{ position: 'relative' }}>
@@ -1913,7 +2000,7 @@ export const AdminDashboard: React.FC = () => {
                     <div>
                       <div className="font-semibold text-sm">{c.nome_cliente}</div>
                       <div className="text-xs text-secondary">
-                        Cód: {c.codigo_cliente} | {c.canal} ({c.subcanal})
+                        Cód: {c.codigo_cliente} | {c.canal} ({c.subcanal}){c.zona ? ` | Zona: ${c.zona}` : ''}
                       </div>
                     </div>
                     <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }} onClick={e => e.stopPropagation()}>
@@ -2264,6 +2351,7 @@ export const AdminDashboard: React.FC = () => {
 
                   {editField2 === 'Vendedor' && (
                     <>
+                      <CarteiraPicker selected={editUserCarteiras} options={zonaOptions} onChange={setEditUserCarteiras} />
                       <div className="form-group">
                         <label className="form-label">Canal do Vendedor</label>
                         <select 
@@ -2319,6 +2407,10 @@ export const AdminDashboard: React.FC = () => {
                   <div className="form-group">
                     <label className="form-label">Subcanal</label>
                     <input type="text" className="input-field" value={editField4} onChange={e => setEditField4(e.target.value)} required />
+                  </div>
+                  <div className="form-group">
+                    <label className="form-label">Zona (carteira)</label>
+                    <input type="text" className="input-field" value={editField5} onChange={e => setEditField5(e.target.value)} required />
                   </div>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                     <input type="checkbox" id="editCheck" checked={editCheck} onChange={e => setEditCheck(e.target.checked)} style={{ width: '18px', height: '18px', accentColor: 'var(--primary)' }} />
@@ -2653,17 +2745,31 @@ export const AdminDashboard: React.FC = () => {
                     />
                   </div>
                 </div>
-                <div className="form-group" style={{ marginBottom: 0 }}>
-                  <label className="form-label text-xs">Subcanal</label>
-                  <input 
-                    type="text" 
-                    className="input-field" 
-                    value={clientEditSubcanal} 
-                    onChange={e => setClientEditSubcanal(e.target.value)} 
-                    disabled={profile?.regra !== 'Administrador'}
-                    required 
-                    style={{ height: '40px', padding: '8px 12px', fontSize: '0.9rem' }}
-                  />
+                <div className="grid-2">
+                  <div className="form-group" style={{ marginBottom: 0 }}>
+                    <label className="form-label text-xs">Subcanal</label>
+                    <input 
+                      type="text" 
+                      className="input-field" 
+                      value={clientEditSubcanal} 
+                      onChange={e => setClientEditSubcanal(e.target.value)} 
+                      disabled={profile?.regra !== 'Administrador'}
+                      required 
+                      style={{ height: '40px', padding: '8px 12px', fontSize: '0.9rem' }}
+                    />
+                  </div>
+                  <div className="form-group" style={{ marginBottom: 0 }}>
+                    <label className="form-label text-xs">Zona (carteira)</label>
+                    <input
+                      type="text"
+                      className="input-field"
+                      value={clientEditZona}
+                      onChange={e => setClientEditZona(e.target.value)}
+                      disabled={profile?.regra !== 'Administrador'}
+                      required
+                      style={{ height: '40px', padding: '8px 12px', fontSize: '0.9rem' }}
+                    />
+                  </div>
                 </div>
                 <div style={{ display: 'flex', alignItems: 'center', gap: '8px', margin: '4px 0' }}>
                   <input 

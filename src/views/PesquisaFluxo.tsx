@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useAuth } from '../context/AuthContext';
-import { supabase, getMatchingSubcanais } from '../services/supabase';
+import { supabase, uniqueCarteiras, zonaPermitida } from '../services/supabase';
 import { enqueuePendingSurvey, getCatalog, listPendingSurveys, replacePendingSurveys, saveCatalog } from '../services/offlineDb';
 import { ThemeToggle } from '../components/ThemeToggle';
 import { InstallPwaButton } from '../components/InstallPwaButton';
@@ -15,6 +15,7 @@ interface Cliente {
   nome_cliente: string;
   canal: string;
   subcanal: string;
+  zona?: string | null;
   ativo: boolean;
 }
 
@@ -259,11 +260,11 @@ export const PesquisaFluxo: React.FC = () => {
 
       // 2. Fetch fresh online data and save to cache
       try {
+        const carteiras = uniqueCarteiras(profile?.carteiras || []);
         let clientQuery = supabase.from('clientes').select('*').eq('ativo', true);
-        if (profile?.canal) {
-          const subcanais = getMatchingSubcanais(profile.canal);
-          clientQuery = clientQuery.in('subcanal', subcanais);
-        }
+        clientQuery = carteiras.length > 0
+          ? clientQuery.in('zona', carteiras)
+          : clientQuery.eq('zona', '__sem_carteira__');
 
         const [fRes, mRes, pRes, cRes] = await Promise.all([
           supabase.from('familias').select('*').order('nome'),
@@ -337,10 +338,9 @@ export const PesquisaFluxo: React.FC = () => {
           const list = await getCatalog<Cliente>('clientes');
           if (!list) return;
           const lowerSearch = searchVal.toLowerCase();
-          const subcanais = profile?.canal ? getMatchingSubcanais(profile.canal) : [];
           const filtered = list.filter(c => 
             c.ativo && 
-            (!profile?.canal || subcanais.some(sc => sc.toLowerCase() === (c.subcanal || '').toLowerCase())) &&
+            zonaPermitida(c.zona, profile?.carteiras) &&
             (c.nome_cliente.toLowerCase().includes(lowerSearch) || 
              c.codigo_cliente.toLowerCase().includes(lowerSearch))
           ).slice(0, 10);
@@ -361,10 +361,12 @@ export const PesquisaFluxo: React.FC = () => {
           .select('*')
           .eq('ativo', true);
 
-        if (profile?.canal) {
-          const subcanais = getMatchingSubcanais(profile.canal);
-          query = query.in('subcanal', subcanais);
+        const carteiras = uniqueCarteiras(profile?.carteiras || []);
+        if (carteiras.length === 0) {
+          setSuggestions([]);
+          return;
         }
+        query = query.in('zona', carteiras);
 
         const { data, error } = await query
           .or(`nome_cliente.ilike.%${searchVal}%,codigo_cliente.ilike.%${searchVal}%`)
@@ -583,13 +585,10 @@ export const PesquisaFluxo: React.FC = () => {
           setSearchError('Cliente não encontrado e sem cache local disponível.');
           return false;
         }
-        const subcanais = profile?.canal ? getMatchingSubcanais(profile.canal) : [];
-        // Try exact code first
-        let matches = list.filter(c => c.ativo && (!profile?.canal || subcanais.some(sc => sc.toLowerCase() === (c.subcanal || '').toLowerCase())) && c.codigo_cliente.toUpperCase() === code);
+        let matches = list.filter(c => c.ativo && zonaPermitida(c.zona, profile?.carteiras) && c.codigo_cliente.toUpperCase() === code);
         if (matches.length === 0) {
-          // Try partial name match
           const lowerTerm = term.toLowerCase();
-          matches = list.filter(c => c.ativo && (!profile?.canal || subcanais.some(sc => sc.toLowerCase() === (c.subcanal || '').toLowerCase())) && c.nome_cliente.toLowerCase().includes(lowerTerm));
+          matches = list.filter(c => c.ativo && zonaPermitida(c.zona, profile?.carteiras) && c.nome_cliente.toLowerCase().includes(lowerTerm));
         }
 
         if (matches.length === 0) {
@@ -620,22 +619,19 @@ export const PesquisaFluxo: React.FC = () => {
     try {
       setIsSearching(true);
       // Try search by exact code first
-      let codeQuery = supabase.from('clientes').select('*');
-      if (profile?.canal) {
-        const subcanais = getMatchingSubcanais(profile.canal);
-        codeQuery = codeQuery.in('subcanal', subcanais);
+      const carteiras = uniqueCarteiras(profile?.carteiras || []);
+      if (carteiras.length === 0) {
+        setSearchError('Nenhuma carteira foi liberada para o seu usuário.');
+        return;
       }
+      let codeQuery = supabase.from('clientes').select('*').in('zona', carteiras);
       let { data, error } = await codeQuery.eq('codigo_cliente', code);
 
       if (error) throw error;
 
       // Fallback: search by name
       if (!data || data.length === 0) {
-        let nameQuery = supabase.from('clientes').select('*');
-        if (profile?.canal) {
-          const subcanais = getMatchingSubcanais(profile.canal);
-          nameQuery = nameQuery.in('subcanal', subcanais);
-        }
+        const nameQuery = supabase.from('clientes').select('*').in('zona', carteiras);
         const { data: nameData, error: nameError } = await nameQuery
           .ilike('nome_cliente', `%${term}%`);
 
@@ -1155,6 +1151,18 @@ export const PesquisaFluxo: React.FC = () => {
             <div key="buscar" className={screenClass}>
               <div className="card client-search-card client-search-dock" style={{ padding: '16px' }}>
                 <h3 className="client-search-title" style={{ fontSize: '1.15rem', marginBottom: '16px', fontWeight: '700' }}>Localizar Cliente</h3>
+                {uniqueCarteiras(profile?.carteiras || []).length === 0 && (
+                  <div style={{
+                    marginBottom: '12px',
+                    padding: '12px 14px',
+                    borderRadius: 'var(--border-radius-md)',
+                    backgroundColor: 'var(--warning-light, rgba(245, 158, 11, 0.12))',
+                    color: 'var(--text-primary)',
+                    fontSize: '0.85rem'
+                  }}>
+                    Nenhuma carteira foi liberada para o seu usuário. Peça ao administrador para marcar as zonas que você atende.
+                  </div>
+                )}
                 <form onSubmit={handleSearchClient} style={{ display: 'flex', gap: '10px' }}>
                   <div ref={searchDockRef} style={{ position: 'relative', flex: 1 }}>
                     <Search size={18} color="var(--primary)" style={{ position: 'absolute', left: '14px', top: '24px', transform: 'translateY(-50%)' }} />
@@ -1224,6 +1232,7 @@ export const PesquisaFluxo: React.FC = () => {
                           <div style={{ display: 'flex', gap: '6px', flexShrink: 0 }}>
                             <span className="badge badge-admin" style={{ fontSize: '0.6rem', padding: '1px 6px' }}>{c.canal}</span>
                             <span className="badge badge-vendedor" style={{ fontSize: '0.6rem', padding: '1px 6px' }}>{c.subcanal}</span>
+                                {c.zona && <span className="badge" style={{ fontSize: '0.6rem', padding: '1px 6px' }}>{c.zona}</span>}
                           </div>
                         </div>
                       </div>
@@ -1312,6 +1321,7 @@ export const PesquisaFluxo: React.FC = () => {
                     <div style={{ display: 'flex', gap: '8px', marginTop: '8px' }}>
                       <span className="badge badge-admin">{clientFound.canal}</span>
                       <span className="badge badge-vendedor">{clientFound.subcanal}</span>
+                      {clientFound.zona && <span className="badge">{clientFound.zona}</span>}
                     </div>
                   </div>
                   <button 

@@ -24,6 +24,30 @@ export const formatUsernameToEmail = (username: string): string => {
 
 export const SELLER_CHANNELS = ['Oeste', 'Oeste 2', 'Baixada', 'Autosserviço', 'Parceiro', 'Balcão'];
 
+export const normalizeCarteira = (value: string | null | undefined): string => {
+  return (value || '').trim().replace(/\s+/g, ' ');
+};
+
+export const uniqueCarteiras = (values: Array<string | null | undefined>): string[] => {
+  const seen = new Map<string, string>();
+  for (const value of values) {
+    const clean = normalizeCarteira(value);
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    if (!seen.has(key)) seen.set(key, clean);
+  }
+  return Array.from(seen.values()).sort((a, b) => a.localeCompare(b, 'pt-BR'));
+};
+
+export const zonaPermitida = (
+  zona: string | null | undefined,
+  carteiras: string[] | null | undefined
+): boolean => {
+  const allowed = new Set((carteiras || []).map((item) => normalizeCarteira(item).toLowerCase()).filter(Boolean));
+  if (allowed.size === 0) return false;
+  return allowed.has(normalizeCarteira(zona).toLowerCase());
+};
+
 export const getMatchingSubcanais = (sellerCanal: string): string[] => {
   if (!sellerCanal) return [];
   const clean = sellerCanal.trim().toLowerCase();

@@ -12,6 +12,7 @@ export interface UserProfile {
   created_at: string;
   canal?: string | null;
   gerente_id?: string | null;
+  carteiras?: string[] | null;
 }
 
 interface AuthContextType {
