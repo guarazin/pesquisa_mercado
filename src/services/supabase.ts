@@ -48,6 +48,24 @@ export const zonaPermitida = (
   return allowed.has(normalizeCarteira(zona).toLowerCase());
 };
 
+export const mesmoCanal = (left?: string | null, right?: string | null): boolean => {
+  const a = (left || '').trim().toLowerCase();
+  const b = (right || '').trim().toLowerCase();
+  if (!a || !b) return false;
+  if (a === b) return true;
+  const group = new Set(getMatchingSubcanais(left || '').map((item) => item.trim().toLowerCase()));
+  group.add(a);
+  return group.has(b);
+};
+
+export const clienteDoCanal = (
+  client: { canal?: string | null; subcanal?: string | null },
+  canal?: string | null
+): boolean => {
+  if (!canal) return false;
+  return mesmoCanal(client.canal, canal) || mesmoCanal(client.subcanal, canal);
+};
+
 export const getMatchingSubcanais = (sellerCanal: string): string[] => {
   if (!sellerCanal) return [];
   const clean = sellerCanal.trim().toLowerCase();
