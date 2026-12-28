@@ -6,12 +6,12 @@ import { supabase, uniqueCarteiras, zonaPermitida } from '../services/supabase';
 import { enqueuePendingSurvey, getCatalog, listPendingSurveys, queryPendingSurveys, replacePendingSurveys, saveCatalog } from '../services/offlineDb';
 import { requestPendingSync } from '../services/pendingSync';
 import { useOverlayBack, withViewTransition } from '../services/nativeUi';
+import { readScreen, writeScreen } from '../services/screenMemory';
 import { SkeletonList } from '../components/SkeletonList';
-import { ThemeToggle } from '../components/ThemeToggle';
-import { InstallPwaButton } from '../components/InstallPwaButton';
+import { AccountMenu } from '../components/AccountMenu';
 import { 
   Search, ShieldAlert, Trash2, 
-  MapPin, CheckCircle2, RefreshCw, ShoppingCart, LogOut, KeyRound
+  MapPin, CheckCircle2, RefreshCw, ShoppingCart, ClipboardPlus, CloudUpload, History
 } from 'lucide-react';
 
 interface Cliente {
@@ -37,18 +37,49 @@ interface ColetaItem {
   observacao: string;
 }
 
+type SellerDraft = {
+  phase?: 'buscar_cliente' | 'pesquisando' | 'sucesso';
+  surveyStep?: 1 | 2 | 3;
+  activeSubTab?: 'nova' | 'historico' | 'pendentes';
+  searchCodigo?: string;
+  clientFound?: Cliente | null;
+  selectedFamilia?: any;
+  selectedMarca?: any;
+  selectedProdutoId?: string;
+  estoque?: string;
+  unidadeMedida?: string;
+  precoUnidade?: string;
+  precoCaixaVarejo?: string;
+  precoCaixaAtacado?: string;
+  observacao?: string;
+  basket?: ColetaItem[];
+  offlineSuccess?: boolean;
+  gpsData?: { latitude: number | null; longitude: number | null; precisao: number | null };
+};
+
+function draftText(value: unknown, fallback = '') {
+  return typeof value === 'string' ? value : fallback;
+}
+
 export const PesquisaFluxo: React.FC = () => {
   const { profile, signOut } = useAuth();
+  const [draft] = useState(() => readScreen<SellerDraft>('vendedor') ?? {});
+  const restoredClient = draft.clientFound && draft.clientFound.id ? draft.clientFound : null;
+  const restoredPhase = restoredClient && (draft.phase === 'pesquisando' || draft.phase === 'sucesso')
+    ? draft.phase
+    : 'buscar_cliente';
   
   // Operational phase: 'buscar_cliente' | 'pesquisando' | 'sucesso'
-  const [phase, setPhase] = useState<'buscar_cliente' | 'pesquisando' | 'sucesso'>('buscar_cliente');
+  const [phase, setPhase] = useState<'buscar_cliente' | 'pesquisando' | 'sucesso'>(restoredPhase);
   
   // Step in the product collection: 1 (Family) | 2 (Brand) | 3 (Product & Values)
-  const [surveyStep, setSurveyStep] = useState<1 | 2 | 3>(1);
+  const [surveyStep, setSurveyStep] = useState<1 | 2 | 3>(
+    draft.surveyStep === 2 || draft.surveyStep === 3 ? draft.surveyStep : 1
+  );
 
   // Search client state
-  const [searchCodigo, setSearchCodigo] = useState('');
-  const [clientFound, setClientFound] = useState<Cliente | null>(null);
+  const [searchCodigo, setSearchCodigo] = useState(draftText(draft.searchCodigo));
+  const [clientFound, setClientFound] = useState<Cliente | null>(restoredClient);
   const [matchingClients, setMatchingClients] = useState<Cliente[]>([]);
   const [suggestions, setSuggestions] = useState<Cliente[]>([]);
   const [searchError, setSearchError] = useState<string | null>(null);
@@ -58,14 +89,16 @@ export const PesquisaFluxo: React.FC = () => {
   const searchBlurTimer = useRef<number | null>(null);
 
   // Tab control
-  const [activeSubTab, setActiveSubTab] = useState<'nova' | 'historico' | 'pendentes'>('nova');
+  const [activeSubTab, setActiveSubTab] = useState<'nova' | 'historico' | 'pendentes'>(
+    draft.activeSubTab === 'historico' || draft.activeSubTab === 'pendentes' ? draft.activeSubTab : 'nova'
+  );
   const [motionDir, setMotionDir] = useState<'forward' | 'back'>('forward');
   const screenClass = motionDir === 'back' ? 'screen-back' : 'screen-forward';
 
   // Offline & Pending State
   const pendingList = useLiveQuery(() => queryPendingSurveys(), [], []) ?? [];
   const pendingCount = pendingList.length;
-  const [offlineSuccess, setOfflineSuccess] = useState(false);
+  const [offlineSuccess, setOfflineSuccess] = useState(Boolean(draft.offlineSuccess));
   const [isSyncing, setIsSyncing] = useState(false);
   const [syncStatus, setSyncStatus] = useState<string | null>(null);
   const isSyncingRef = useRef(false);
@@ -232,6 +265,9 @@ export const PesquisaFluxo: React.FC = () => {
     }
   };
 
+  // O perfil guardado abre a tela antes da rede: se a carteira mudou, recarrega os clientes.
+  const carteirasKey = (profile?.carteiras || []).join('|');
+
   // Load static lists on component mount with caching
   useEffect(() => {
     const loadStaticData = async () => {
@@ -319,7 +355,7 @@ export const PesquisaFluxo: React.FC = () => {
       navigator.serviceWorker?.removeEventListener('message', handleSyncMessage);
       clearInterval(interval);
     };
-  }, []);
+  }, [carteirasKey]);
 
   // Suggestions search logic with cache fallback
   useEffect(() => {
@@ -472,31 +508,60 @@ export const PesquisaFluxo: React.FC = () => {
   const [produtos, setProdutos] = useState<any[]>([]);
 
   // Selected values for current item
-  const [selectedFamilia, setSelectedFamilia] = useState<any>(null);
-  const [selectedMarca, setSelectedMarca] = useState<any>(null);
-  const [selectedProdutoId, setSelectedProdutoId] = useState('');
+  const [selectedFamilia, setSelectedFamilia] = useState<any>(draft.selectedFamilia ?? null);
+  const [selectedMarca, setSelectedMarca] = useState<any>(draft.selectedMarca ?? null);
+  const [selectedProdutoId, setSelectedProdutoId] = useState(draftText(draft.selectedProdutoId));
   
   // Form fields for current product item
-  const [estoque, setEstoque] = useState('');
-  const [unidadeMedida, setUnidadeMedida] = useState<string>('Caixa');
-  const [precoUnidade, setPrecoUnidade] = useState('');
-  const [precoCaixaVarejo, setPrecoCaixaVarejo] = useState('');
-  const [precoCaixaAtacado, setPrecoCaixaAtacado] = useState('');
-  const [observacao, setObservacao] = useState('');
+  const [estoque, setEstoque] = useState(draftText(draft.estoque));
+  const [unidadeMedida, setUnidadeMedida] = useState<string>(draftText(draft.unidadeMedida, 'Caixa'));
+  const [precoUnidade, setPrecoUnidade] = useState(draftText(draft.precoUnidade));
+  const [precoCaixaVarejo, setPrecoCaixaVarejo] = useState(draftText(draft.precoCaixaVarejo));
+  const [precoCaixaAtacado, setPrecoCaixaAtacado] = useState(draftText(draft.precoCaixaAtacado));
+  const [observacao, setObservacao] = useState(draftText(draft.observacao));
 
   // Cart of products collected in this visit
-  const [basket, setBasket] = useState<ColetaItem[]>([]);
+  const [basket, setBasket] = useState<ColetaItem[]>(Array.isArray(draft.basket) ? draft.basket : []);
   
   // GPS state
-  const [gpsData, setGpsData] = useState<{ latitude: number | null, longitude: number | null, precisao: number | null }>({
-    latitude: null,
-    longitude: null,
-    precisao: null
-  });
+  const [gpsData, setGpsData] = useState<{ latitude: number | null, longitude: number | null, precisao: number | null }>(
+    draft.gpsData && typeof draft.gpsData === 'object'
+      ? {
+          latitude: typeof draft.gpsData.latitude === 'number' ? draft.gpsData.latitude : null,
+          longitude: typeof draft.gpsData.longitude === 'number' ? draft.gpsData.longitude : null,
+          precisao: typeof draft.gpsData.precisao === 'number' ? draft.gpsData.precisao : null,
+        }
+      : { latitude: null, longitude: null, precisao: null }
+  );
   const [gpsLoading, setGpsLoading] = useState(false);
   const [gpsStatusMsg, setGpsStatusMsg] = useState<string | null>(null);
 
   const [loadingSubmit, setLoadingSubmit] = useState(false);
+
+  useEffect(() => {
+    writeScreen('vendedor', {
+      phase,
+      surveyStep,
+      activeSubTab,
+      searchCodigo,
+      clientFound,
+      selectedFamilia,
+      selectedMarca,
+      selectedProdutoId,
+      estoque,
+      unidadeMedida,
+      precoUnidade,
+      precoCaixaVarejo,
+      precoCaixaAtacado,
+      observacao,
+      basket,
+      offlineSuccess,
+      gpsData,
+    });
+  }, [
+    phase, surveyStep, activeSubTab, searchCodigo, clientFound, selectedFamilia, selectedMarca, selectedProdutoId,
+    estoque, unidadeMedida, precoUnidade, precoCaixaVarejo, precoCaixaAtacado, observacao, basket, offlineSuccess, gpsData,
+  ]);
 
   // Start survey
   const startSurvey = () => {
@@ -922,6 +987,17 @@ export const PesquisaFluxo: React.FC = () => {
     setSuggestions([]);
     setSearchError(null);
     setBasket([]);
+    setSelectedFamilia(null);
+    setSelectedMarca(null);
+    setSelectedProdutoId('');
+    setEstoque('');
+    setUnidadeMedida('Caixa');
+    setPrecoUnidade('');
+    setPrecoCaixaVarejo('');
+    setPrecoCaixaAtacado('');
+    setObservacao('');
+    setSurveyStep(1);
+    setOfflineSuccess(false);
     setGpsData({ latitude: null, longitude: null, precisao: null });
     setGpsStatusMsg(null);
     withViewTransition(() => {
@@ -970,206 +1046,48 @@ export const PesquisaFluxo: React.FC = () => {
     }
   }, [startDate, endDate, activeSubTab]);
 
+  const openSubTab = (next: typeof activeSubTab) => {
+    if (next === activeSubTab) return;
+    const order = ['nova', 'historico', 'pendentes'];
+    withViewTransition(() => {
+      setMotionDir(order.indexOf(next) > order.indexOf(activeSubTab) ? 'forward' : 'back');
+      setActiveSubTab(next);
+    });
+    window.scrollTo({ top: 0 });
+  };
+
+  const navItems = [
+    { id: 'nova', label: 'Pesquisa', icon: <ClipboardPlus size={22} />, count: 0 },
+    { id: 'historico', label: 'Histórico', icon: <History size={22} />, count: 0 },
+    { id: 'pendentes', label: 'Pendentes', icon: <CloudUpload size={22} />, count: pendingCount },
+  ] as const;
+
   return (
-    <div className={`app-container animate-fade${keyboardSearch ? ' search-keyboard' : ''}`} style={{ position: 'relative', overflowX: 'hidden' }}>
+    <>
+    <div className={`app-container${keyboardSearch ? ' search-keyboard' : ''}`} style={{ position: 'relative', overflowX: 'clip' }}>
       {(loadingSubmit || isSyncing) && (
         <div className="sending-bar" role="status" aria-live="polite" aria-label={syncStatus || 'Enviando dados'} />
       )}
-      
-      {/* Background decoration blobs */}
-      <div style={{
-        position: 'absolute',
-        top: '-50px',
-        left: '-50px',
-        width: '200px',
-        height: '200px',
-        borderRadius: '50%',
-        background: 'radial-gradient(circle, rgba(16,185,129,0.1) 0%, rgba(0,0,0,0) 70%)',
-        zIndex: 0,
-        pointerEvents: 'none'
-      }} />
 
-      {/* Premium Glass Mini-Header */}
-      <div 
-        className="glass-panel seller-header" 
-        style={{ 
-          display: 'flex', 
-          alignItems: 'center', 
-          justifyContent: 'space-between', 
-          marginBottom: '20px', 
-          padding: '12px 16px',
-          borderRadius: 'var(--border-radius-md)',
-          position: 'relative',
-          zIndex: 5
-        }}
-      >
-        <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-          <div style={{
-            width: '40px',
-            height: '40px',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            borderRadius: '10px',
-            backgroundColor: 'rgba(16, 185, 129, 0.1)',
-            padding: '4px'
-          }}>
-            <img src="/img/Logo Guaracamp.png" alt="Logo" style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain' }} />
-          </div>
-          <div>
-            <span className="badge badge-vendedor" style={{ marginBottom: '2px', fontSize: '0.65rem', padding: '1px 6px' }}>Vendedor</span>
-            <h2 style={{ fontSize: '0.95rem', fontWeight: '700', lineHeight: 1.2 }}>{profile?.nome}</h2>
-          </div>
+      <header className="seller-header">
+        <img src="/img/logo-guaracamp.png" alt="Guaracamp" width={360} height={247} />
+        <div className="seller-header-name">
+          <h2>{profile?.nome}</h2>
+          <span>{profile?.canal || 'Vendedor'}</span>
         </div>
-        <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
-          <InstallPwaButton />
-          <ThemeToggle />
-          <button 
-            onClick={() => setShowPasswordModal(true)} 
-            className="btn btn-secondary" 
-            style={{ 
-              width: '38px', 
-              height: '38px', 
-              minHeight: 'auto', 
-              padding: 0, 
-              borderRadius: 'var(--border-radius-full)', 
-              display: 'flex', 
-              alignItems: 'center', 
-              justifyContent: 'center',
-              backgroundColor: 'var(--bg-secondary)'
-            }}
-            title="Alterar Senha"
-          >
-            <KeyRound size={16} color="var(--primary)" />
-          </button>
-          <button 
-            onClick={signOut} 
-            className="btn btn-secondary" 
-            style={{ 
-              width: '38px', 
-              height: '38px', 
-              minHeight: 'auto', 
-              padding: 0, 
-              borderRadius: 'var(--border-radius-full)', 
-              display: 'flex', 
-              alignItems: 'center', 
-              justifyContent: 'center',
-              backgroundColor: 'var(--bg-secondary)',
-              borderColor: 'rgba(239, 68, 68, 0.2)'
-            }}
-            title="Sair"
-          >
-            <LogOut size={16} className="text-danger" />
-          </button>
-        </div>
-      </div>
-
-      {/* Sub-Tabs Switcher */}
-      <div 
-        className="glass-panel seller-tabs" 
-        style={{ 
-          display: 'flex', 
-          padding: '4px', 
-          marginBottom: '20px',
-          borderRadius: 'var(--border-radius-md)',
-          boxShadow: 'var(--shadow-sm)',
-          position: 'relative',
-          zIndex: 5
-        }}
-      >
-        <button
-          onClick={() => withViewTransition(() => { setMotionDir('back'); setActiveSubTab('nova'); })}
-          style={{
-            flex: 1,
-            padding: '10px 4px',
-            borderRadius: 'calc(var(--border-radius-md) - 4px)',
-            border: 'none',
-            fontFamily: 'var(--font-sans)',
-            fontWeight: '700',
-            fontSize: '0.85rem',
-            cursor: 'pointer',
-            backgroundColor: activeSubTab === 'nova' ? 'var(--primary)' : 'transparent',
-            color: activeSubTab === 'nova' ? 'var(--on-primary)' : 'var(--text-secondary)',
-            boxShadow: activeSubTab === 'nova' ? 'var(--shadow-primary)' : 'none',
-            transition: 'background-color 180ms ease, color 180ms ease, box-shadow 180ms ease'
-          }}
-        >
-          Nova Pesquisa
-        </button>
-        <button
-          onClick={() => {
-            withViewTransition(() => {
-              setMotionDir(activeSubTab === 'pendentes' ? 'back' : 'forward');
-              setActiveSubTab('historico');
-            });
-            loadHistory();
-          }}
-          style={{
-            flex: 1,
-            padding: '10px 4px',
-            borderRadius: 'calc(var(--border-radius-md) - 4px)',
-            border: 'none',
-            fontFamily: 'var(--font-sans)',
-            fontWeight: '700',
-            fontSize: '0.85rem',
-            cursor: 'pointer',
-            backgroundColor: activeSubTab === 'historico' ? 'var(--primary)' : 'transparent',
-            color: activeSubTab === 'historico' ? 'var(--on-primary)' : 'var(--text-secondary)',
-            boxShadow: activeSubTab === 'historico' ? 'var(--shadow-primary)' : 'none',
-            transition: 'background-color 180ms ease, color 180ms ease, box-shadow 180ms ease'
-          }}
-        >
-          Histórico
-        </button>
-        <button
-          onClick={() => {
-            withViewTransition(() => {
-              setMotionDir('forward');
-              setActiveSubTab('pendentes');
-            });
-          }}
-          style={{
-            flex: 1,
-            padding: '10px 4px',
-            borderRadius: 'calc(var(--border-radius-md) - 4px)',
-            border: 'none',
-            fontFamily: 'var(--font-sans)',
-            fontWeight: '700',
-            fontSize: '0.85rem',
-            cursor: 'pointer',
-            backgroundColor: activeSubTab === 'pendentes' ? 'var(--primary)' : 'transparent',
-            color: activeSubTab === 'pendentes' ? 'var(--on-primary)' : 'var(--text-secondary)',
-            boxShadow: activeSubTab === 'pendentes' ? 'var(--shadow-primary)' : 'none',
-            transition: 'background-color 180ms ease, color 180ms ease, box-shadow 180ms ease',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            gap: '6px'
-          }}
-        >
-          Pendentes
-          {pendingCount > 0 && (
-            <span style={{
-              backgroundColor: 'var(--danger)',
-              color: 'var(--on-primary)',
-              fontSize: '0.7rem',
-              fontWeight: '800',
-              padding: '2px 6px',
-              borderRadius: 'var(--border-radius-full)',
-              minWidth: '20px',
-              textAlign: 'center',
-              boxShadow: '0 2px 6px rgba(239, 68, 68, 0.3)'
-            }}>
-              {pendingCount}
-            </span>
-          )}
-        </button>
-      </div>
+        <AccountMenu
+          name={profile?.nome}
+          detail={['Vendedor', profile?.canal].filter(Boolean).join(', ')}
+          onChangePassword={() => setShowPasswordModal(true)}
+          onSignOut={signOut}
+        />
+      </header>
 
       {(pendingCount > 0 || isSyncing) && activeSubTab !== 'pendentes' && (
-        <p className="text-xs" style={{ margin: '-8px 0 16px', textAlign: 'center', color: 'var(--text-secondary)', fontWeight: 600 }}>
-          {isSyncing ? 'Sincronizando pesquisas pendentes...' : `${pendingCount} pesquisa(s) aguardando envio`}
-        </p>
+        <button type="button" className="notice" onClick={() => openSubTab('pendentes')}>
+          <CloudUpload size={20} aria-hidden="true" />
+          <span>{isSyncing ? 'Enviando pesquisas pendentes...' : `${pendingCount} ${pendingCount === 1 ? 'pesquisa aguardando' : 'pesquisas aguardando'} envio`}</span>
+        </button>
       )}
 
       {activeSubTab === 'nova' && (
@@ -1178,13 +1096,13 @@ export const PesquisaFluxo: React.FC = () => {
           {phase === 'buscar_cliente' && (
             <div key="buscar" className={screenClass}>
               <div className="card client-search-card client-search-dock" style={{ padding: '16px' }}>
-                <h3 className="client-search-title" style={{ fontSize: '1.15rem', marginBottom: '16px', fontWeight: '700' }}>Localizar Cliente</h3>
+                <h3 className="client-search-title" style={{ fontSize: '1.15rem', marginBottom: '16px', fontWeight: '700' }}>Qual cliente você vai visitar?</h3>
                 {uniqueCarteiras(profile?.carteiras || []).length === 0 && (
                   <div style={{
                     marginBottom: '12px',
                     padding: '12px 14px',
                     borderRadius: 'var(--border-radius-md)',
-                    backgroundColor: 'var(--warning-light, rgba(245, 158, 11, 0.12))',
+                    backgroundColor: 'var(--warning-light)',
                     color: 'var(--text-primary)',
                     fontSize: '0.85rem'
                   }}>
@@ -1197,7 +1115,7 @@ export const PesquisaFluxo: React.FC = () => {
                     <input
                       type="text"
                       className="input-field"
-                      placeholder="Nome do cliente ou código..."
+                      placeholder="Nome ou código"
                       value={searchCodigo}
                       onChange={(e) => {
                         setSearchCodigo(e.target.value);
@@ -1279,7 +1197,7 @@ export const PesquisaFluxo: React.FC = () => {
                     backgroundColor: 'var(--danger-light)',
                     padding: '12px 14px',
                     borderRadius: 'var(--border-radius-md)',
-                    border: '1px solid rgba(239, 68, 68, 0.15)'
+                    border: 'none'
                   }}>
                     <ShieldAlert size={18} style={{ flexShrink: 0 }} />
                     <span style={{ fontWeight: '500' }}>{searchError}</span>
@@ -1289,8 +1207,8 @@ export const PesquisaFluxo: React.FC = () => {
 
               {/* Multiple Matching Clients */}
               {matchingClients.length > 1 && (
-                <div className="card animate-fade" style={{ borderLeft: '5px solid var(--warning)', padding: '20px' }}>
-                  <h4 className="text-secondary text-xs font-semibold" style={{ letterSpacing: '0.05em', textTransform: 'uppercase', marginBottom: '8px', textAlign: 'left' }}>
+                <div className="card animate-fade" style={{ padding: '20px' }}>
+                  <h4 className="text-secondary text-xs font-semibold" style={{ letterSpacing: '0.05em', marginBottom: '8px', textAlign: 'left' }}>
                     Clientes Encontrados ({matchingClients.length})
                   </h4>
                   <p className="text-secondary text-xs" style={{ marginBottom: '16px', textAlign: 'left', lineHeight: '1.5' }}>
@@ -1337,8 +1255,8 @@ export const PesquisaFluxo: React.FC = () => {
 
               {/* Client Details Found */}
               {clientFound && (
-                <div className="card animate-fade" style={{ borderLeft: '5px solid var(--success)', padding: '24px' }}>
-                  <h4 className="text-secondary text-xs font-semibold" style={{ letterSpacing: '0.05em', textTransform: 'uppercase', marginBottom: '10px' }}>
+                <div className="card animate-fade" style={{ padding: '24px' }}>
+                  <h4 className="text-secondary text-xs font-semibold" style={{ letterSpacing: '0.05em', marginBottom: '10px' }}>
                     Cliente Selecionado
                   </h4>
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', marginBottom: '20px' }}>
@@ -1356,7 +1274,7 @@ export const PesquisaFluxo: React.FC = () => {
                     onClick={startSurvey} 
                     className="btn btn-primary" 
                     style={{ 
-                      boxShadow: '0 4px 14px rgba(16, 185, 129, 0.4)',
+                      
                       height: '50px'
                     }} 
                     disabled={loadingSubmit}
@@ -1366,7 +1284,7 @@ export const PesquisaFluxo: React.FC = () => {
                         <RefreshCw className="spin" size={18} />
                         Iniciando...
                       </>
-                    ) : 'Iniciar Pesquisa de Mercado'}
+                    ) : 'Iniciar pesquisa'}
                   </button>
                 </div>
               )}
@@ -1418,6 +1336,7 @@ export const PesquisaFluxo: React.FC = () => {
                         border: 'none', 
                         color: 'var(--primary)', 
                         textDecoration: 'underline', 
+                        minHeight: 'var(--touch-min)',
                         cursor: 'pointer', 
                         marginLeft: '4px',
                         fontSize: '0.75rem',
@@ -1430,17 +1349,22 @@ export const PesquisaFluxo: React.FC = () => {
                 </div>
               </div>
 
-              {/* WIZARD PROCESS BUBBLES */}
-              <div className="step-indicator" style={{ padding: '0 8px' }}>
-                <div className={`step-bubble ${surveyStep >= 1 ? (surveyStep > 1 ? 'step-bubble-completed' : 'step-bubble-active') : ''}`}>1</div>
-                <div className={`step-bubble ${surveyStep >= 2 ? (surveyStep > 2 ? 'step-bubble-completed' : 'step-bubble-active') : ''}`}>2</div>
-                <div className={`step-bubble ${surveyStep >= 3 ? 'step-bubble-active' : ''}`}>3</div>
-              </div>
+              <ol className="steps" aria-label="Etapas da pesquisa">
+                {['Família', 'Marca', 'Produto'].map((label, index) => (
+                  <li
+                    key={label}
+                    className={surveyStep === index + 1 ? 'is-current' : surveyStep > index + 1 ? 'is-done' : ''}
+                    aria-current={surveyStep === index + 1 ? 'step' : undefined}
+                  >
+                    {label}
+                  </li>
+                ))}
+              </ol>
 
               {/* STEP 1: SELECT FAMILY */}
               {surveyStep === 1 && (
                 <div key="passo-1" className={screenClass}>
-                  <h3 style={{ fontSize: '1.1rem', marginBottom: '14px', textAlign: 'center', fontWeight: '700' }}>Passo 1: Escolha a Família</h3>
+                  <h3 style={{ fontSize: '1.1rem', marginBottom: '14px', textAlign: 'center', fontWeight: '700' }}>Escolha a família</h3>
                   {familias.length === 0 ? (
                     <div className="card text-center py-4 text-secondary">Nenhuma família cadastrada.</div>
                   ) : (
@@ -1470,7 +1394,7 @@ export const PesquisaFluxo: React.FC = () => {
               {/* STEP 2: SELECT BRAND */}
               {surveyStep === 2 && (
                 <div key="passo-2" className={screenClass}>
-                  <h3 style={{ fontSize: '1.1rem', marginBottom: '4px', textAlign: 'center', fontWeight: '700' }}>Passo 2: Escolha a Marca</h3>
+                  <h3 style={{ fontSize: '1.1rem', marginBottom: '4px', textAlign: 'center', fontWeight: '700' }}>Escolha a marca</h3>
                   <p className="text-center text-xs text-secondary mb-4" style={{ fontWeight: '500' }}>
                     Família selecionada: <span className="font-bold text-primary-color">{selectedFamilia?.nome}</span>
                   </p>
@@ -1510,7 +1434,7 @@ export const PesquisaFluxo: React.FC = () => {
               {/* STEP 3: SELECT PRODUCT & VALUES */}
               {surveyStep === 3 && (
                 <div key="passo-3" className={`card ${screenClass}`} style={{ padding: '24px' }}>
-                  <h3 style={{ fontSize: '1.1rem', marginBottom: '2px', textAlign: 'center', fontWeight: '700' }}>Passo 3: Dados do Produto</h3>
+                  <h3 style={{ fontSize: '1.1rem', marginBottom: '2px', textAlign: 'center', fontWeight: '700' }}>Dados do produto</h3>
                   <p className="text-center text-xs text-secondary mb-4" style={{ fontWeight: '600' }}>
                     {selectedFamilia?.nome} · <span className="text-primary-color">{selectedMarca?.nome}</span>
                   </p>
@@ -1569,10 +1493,9 @@ export const PesquisaFluxo: React.FC = () => {
                                 padding: 0,
                                 fontSize: '0.85rem',
                                 fontWeight: '700',
-                                backgroundColor: unidadeMedida === 'Caixa' ? 'var(--primary)' : 'var(--bg-tertiary)',
+                                backgroundColor: unidadeMedida === 'Caixa' ? 'var(--primary-fill)' : 'var(--bg-tertiary)',
                                 color: unidadeMedida === 'Caixa' ? 'var(--on-primary)' : 'var(--text-secondary)',
                                 border: unidadeMedida === 'Caixa' ? 'none' : '1px solid var(--border-color)',
-                                boxShadow: unidadeMedida === 'Caixa' ? '0 2px 8px rgba(16, 185, 129, 0.25)' : 'none',
                                 borderRadius: 'var(--border-radius-md)'
                               }}
                             >
@@ -1589,10 +1512,9 @@ export const PesquisaFluxo: React.FC = () => {
                                 padding: 0,
                                 fontSize: '0.85rem',
                                 fontWeight: '700',
-                                backgroundColor: unidadeMedida === 'Palete' ? 'var(--primary)' : 'var(--bg-tertiary)',
+                                backgroundColor: unidadeMedida === 'Palete' ? 'var(--primary-fill)' : 'var(--bg-tertiary)',
                                 color: unidadeMedida === 'Palete' ? 'var(--on-primary)' : 'var(--text-secondary)',
                                 border: unidadeMedida === 'Palete' ? 'none' : '1px solid var(--border-color)',
-                                boxShadow: unidadeMedida === 'Palete' ? '0 2px 8px rgba(16, 185, 129, 0.25)' : 'none',
                                 borderRadius: 'var(--border-radius-md)'
                               }}
                             >
@@ -1656,7 +1578,7 @@ export const PesquisaFluxo: React.FC = () => {
                         <button type="button" onClick={() => withViewTransition(() => { setMotionDir('back'); setSurveyStep(2); })} className="btn btn-secondary">
                           Voltar
                         </button>
-                        <button type="submit" className="btn btn-primary" style={{ boxShadow: 'var(--shadow-glow)' }}>
+                        <button type="submit" className="btn btn-primary" >
                           Adicionar Item
                         </button>
                       </div>
@@ -1704,7 +1626,7 @@ export const PesquisaFluxo: React.FC = () => {
                         </div>
                         <button 
                           onClick={() => handleRemoveFromBasket(idx)} 
-                          style={{ background: 'none', border: 'none', color: 'var(--danger)', cursor: 'pointer', padding: '4px' }}
+                          className="icon-action is-danger"
                           title="Remover produto"
                         >
                           <Trash2 size={16} />
@@ -1720,14 +1642,14 @@ export const PesquisaFluxo: React.FC = () => {
                     onClick={handleFinalizeSurvey} 
                     className="btn btn-primary btn-success" 
                     disabled={loadingSubmit}
-                    style={{ height: '50px', boxShadow: '0 4px 14px rgba(16, 185, 129, 0.4)' }}
+                    style={{ height: '52px' }}
                   >
                     {loadingSubmit ? (
                       <>
                         <RefreshCw className="spin" size={18} />
                         Salvando Pesquisa...
                       </>
-                    ) : 'Finalizar e Enviar Visita'}
+                    ) : 'Finalizar e enviar'}
                   </button>
                 )}
               </div>
@@ -1758,8 +1680,7 @@ export const PesquisaFluxo: React.FC = () => {
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'center',
-                  color: offlineSuccess ? 'var(--warning)' : 'var(--success)',
-                  boxShadow: offlineSuccess ? '0 0 20px rgba(245, 158, 11, 0.25)' : '0 0 20px rgba(16, 185, 129, 0.25)'
+                  color: offlineSuccess ? 'var(--warning)' : 'var(--success)'
                 }}
               >
                 <CheckCircle2 size={44} />
@@ -1778,7 +1699,7 @@ export const PesquisaFluxo: React.FC = () => {
               <button 
                 onClick={handleReset} 
                 className="btn btn-primary" 
-                style={{ width: '80%', height: '48px', marginTop: '8px', boxShadow: 'var(--shadow-glow)' }}
+                style={{ width: '80%', height: '48px', marginTop: '8px' }}
               >
                 Nova Pesquisa
               </button>
@@ -1812,8 +1733,8 @@ export const PesquisaFluxo: React.FC = () => {
               </div>
 
               {/* Client details card */}
-              <div className="card" style={{ borderLeft: '5px solid var(--primary)', padding: '20px' }}>
-                <h4 style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', textTransform: 'uppercase', marginBottom: '6px', letterSpacing: '0.05em', fontWeight: '700' }}>
+              <div className="card" style={{ padding: '20px' }}>
+                <h4 style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', marginBottom: '6px', letterSpacing: '0.05em', fontWeight: '700' }}>
                   Estabelecimento
                 </h4>
                 <h3 style={{ fontSize: '1.25rem', marginBottom: '6px', fontWeight: '800', color: 'var(--text-primary)' }}>
@@ -1906,7 +1827,7 @@ export const PesquisaFluxo: React.FC = () => {
                           backgroundColor: 'var(--bg-tertiary)',
                           padding: '8px 12px',
                           borderRadius: 'var(--border-radius-sm)',
-                          borderLeft: '3px solid var(--primary)'
+                          borderLeft: 'none'
                         }}>
                           Obs: {item.observacao}
                         </div>
@@ -1945,19 +1866,14 @@ export const PesquisaFluxo: React.FC = () => {
                 </div>
               </div>
 
-              {/* Summary Panels */}
-              <div className="grid-2" style={{ marginBottom: '16px' }}>
-                <div className="card" style={{ padding: '14px', marginBottom: 0, textAlign: 'center', backgroundColor: 'var(--bg-secondary)' }}>
-                  <span style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', textTransform: 'uppercase', fontWeight: '700', letterSpacing: '0.02em' }}>Visitas Feitas</span>
-                  <div style={{ fontSize: '1.6rem', fontWeight: '800', color: 'var(--primary)', marginTop: '4px' }}>
-                    {historyList.length}
-                  </div>
+              <div className="kpis">
+                <div>
+                  <strong>{historyList.length}</strong>
+                  <span>{historyList.length === 1 ? 'visita feita' : 'visitas feitas'}</span>
                 </div>
-                <div className="card" style={{ padding: '14px', marginBottom: 0, textAlign: 'center', backgroundColor: 'var(--bg-secondary)' }}>
-                  <span style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', textTransform: 'uppercase', fontWeight: '700', letterSpacing: '0.02em' }}>Itens Coletados</span>
-                  <div style={{ fontSize: '1.6rem', fontWeight: '800', color: 'var(--success)', marginTop: '4px' }}>
-                    {historyList.reduce((acc, s) => acc + (s.pesquisa_itens?.length || 0), 0)}
-                  </div>
+                <div>
+                  <strong>{historyList.reduce((acc, s) => acc + (s.pesquisa_itens?.length || 0), 0)}</strong>
+                  <span>itens coletados</span>
                 </div>
               </div>
 
@@ -2048,7 +1964,7 @@ export const PesquisaFluxo: React.FC = () => {
                 onClick={syncPendingSurveys} 
                 className="btn btn-primary"
                 disabled={isSyncing}
-                style={{ height: '48px', marginBottom: '4px', boxShadow: 'var(--shadow-glow)' }}
+                style={{ height: '48px', marginBottom: '4px' }}
               >
                 {isSyncing ? (
                   <>
@@ -2147,13 +2063,12 @@ export const PesquisaFluxo: React.FC = () => {
           left: 0,
           right: 0,
           bottom: 0,
-          backgroundColor: 'rgba(0, 0, 0, 0.75)',
+          backgroundColor: 'var(--scrim)',
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'center',
           zIndex: 1100,
           padding: '16px',
-          backdropFilter: 'blur(6px)',
           animation: 'fadeIn var(--transition-fast) forwards'
         }}>
           <div className="card glass-panel" style={{ width: '100%', maxWidth: '380px', margin: 0, padding: '24px', border: '1px solid var(--border-color)', textAlign: 'left', boxShadow: 'var(--glass-shadow)' }}>
@@ -2193,7 +2108,7 @@ export const PesquisaFluxo: React.FC = () => {
                   backgroundColor: 'var(--danger-light)',
                   padding: '10px 12px',
                   borderRadius: 'var(--border-radius-md)',
-                  border: '1px solid rgba(239, 68, 68, 0.15)',
+                  border: 'none',
                   fontWeight: '500'
                 }}>
                   {passwordError}
@@ -2207,7 +2122,7 @@ export const PesquisaFluxo: React.FC = () => {
                   backgroundColor: 'var(--success-light)',
                   padding: '10px 12px',
                   borderRadius: 'var(--border-radius-md)',
-                  border: '1px solid rgba(16, 185, 129, 0.15)',
+                  border: 'none',
                   fontWeight: '500'
                 }}>
                   {passwordSuccess}
@@ -2226,7 +2141,7 @@ export const PesquisaFluxo: React.FC = () => {
                     setPasswordSuccess(null);
                   }}
                   disabled={passwordLoading}
-                  style={{ minHeight: '42px', padding: 0 }}
+                  style={{ minHeight: '44px', padding: 0 }}
                 >
                   Cancelar
                 </button>
@@ -2234,7 +2149,7 @@ export const PesquisaFluxo: React.FC = () => {
                   type="submit"
                   className="btn btn-primary"
                   disabled={passwordLoading}
-                  style={{ minHeight: '42px', padding: 0 }}
+                  style={{ minHeight: '44px', padding: 0 }}
                 >
                   {passwordLoading ? 'Salvando...' : 'Salvar'}
                 </button>
@@ -2245,5 +2160,25 @@ export const PesquisaFluxo: React.FC = () => {
       )}
 
     </div>
+    {!keyboardSearch && (
+      <nav className="bottom-nav" aria-label="Seções">
+        {navItems.map((item) => (
+          <button
+            key={item.id}
+            type="button"
+            className={`nav-item${activeSubTab === item.id ? ' nav-item-active' : ''}`}
+            aria-current={activeSubTab === item.id ? 'page' : undefined}
+            onClick={() => openSubTab(item.id)}
+          >
+            <span className="nav-icon">
+              {item.icon}
+              {item.count > 0 && <span className="nav-count">{item.count}</span>}
+            </span>
+            {item.label}
+          </button>
+        ))}
+      </nav>
+    )}
+    </>
   );
 };

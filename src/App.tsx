@@ -4,13 +4,22 @@ import { AuthProvider, useAuth } from './context/AuthContext';
 import { ThemeProvider, useTheme } from './context/ThemeContext';
 import { Login } from './views/Login';
 import { persistAppStorage } from './services/nativeUi';
+import { loadPanel, loadSeller } from './services/screens';
 
-const AdminDashboard = lazy(() =>
-  import('./views/AdminDashboard').then((module) => ({ default: module.AdminDashboard }))
+const ScreenFailed: React.FC = () => (
+  <div style={{ padding: 'var(--space-8) var(--space-5)', textAlign: 'center', margin: 'auto' }}>
+    <h2 style={{ marginBottom: 'var(--space-2)' }}>Não deu para abrir esta tela</h2>
+    <p className="text-secondary" style={{ marginBottom: 'var(--space-5)' }}>Verifique a internet e tente de novo.</p>
+    <button type="button" className="btn btn-primary" onClick={() => window.location.reload()}>Tentar de novo</button>
+  </div>
 );
-const PesquisaFluxo = lazy(() =>
-  import('./views/PesquisaFluxo').then((module) => ({ default: module.PesquisaFluxo }))
-);
+
+const AdminDashboard = lazy(() => loadPanel()
+  .then((module) => ({ default: module.AdminDashboard }))
+  .catch(() => ({ default: ScreenFailed })));
+const PesquisaFluxo = lazy(() => loadSeller()
+  .then((module) => ({ default: module.PesquisaFluxo }))
+  .catch(() => ({ default: ScreenFailed })));
 
 const SessionLoading: React.FC = () => (
   <div style={{
@@ -24,25 +33,7 @@ const SessionLoading: React.FC = () => (
     color: 'var(--text-primary)',
     transition: 'background-color 0.3s ease'
   }}>
-    <div style={{
-      position: 'relative',
-      width: '80px',
-      height: '80px',
-      display: 'flex',
-      alignItems: 'center',
-      justifyContent: 'center'
-    }}>
-      <img
-        src="/img/Logo Guaracamp.png"
-        alt="Logo Guaracamp"
-        style={{
-          maxWidth: '100%',
-          maxHeight: '100%',
-          objectFit: 'contain',
-          filter: 'drop-shadow(0px 0px 12px rgba(16, 185, 129, 0.4))'
-        }}
-      />
-    </div>
+    <img src="/img/logo-guaracamp.png" alt="Guaracamp" width={360} height={247} style={{ width: '168px', height: 'auto' }} />
     <div role="status" aria-label="Carregando" style={{ width: 'min(240px, 70%)', display: 'flex', flexDirection: 'column', gap: '10px' }}>
       <div className="skeleton" style={{ height: '14px' }} />
       <div className="skeleton" style={{ height: '14px', width: '68%', margin: '0 auto' }} />

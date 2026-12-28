@@ -1,6 +1,8 @@
-import React, { createContext, useContext, useEffect, useState } from 'react';
+import React, { createContext, useContext, useEffect, useRef, useState } from 'react';
 import { withViewTransition } from '../services/nativeUi';
 import type { User } from '@supabase/supabase-js';
+import { readCachedProfile, writeCachedProfile } from '../services/profileCache';
+import { clearScreen } from '../services/screenMemory';
 import { supabase, formatUsernameToEmail } from '../services/supabase';
 
 export type UserRole = 'Administrador' | 'Gerente' | 'Vendedor';
@@ -25,154 +27,144 @@ interface AuthContextType {
   refreshProfile: () => Promise<void>;
 }
 
+type ProfileResult =
+  | { status: 'ok'; profile: UserProfile }
+  | { status: 'missing' }
+  | { status: 'failed' };
+
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
+
+const fetchProfile = async (userId: string): Promise<ProfileResult> => {
+  try {
+    const { data, error } = await supabase
+      .from('perfis')
+      .select('*')
+      .eq('id', userId)
+      .maybeSingle();
+
+    if (error) {
+      console.error('[AuthContext] Error fetching profile:', error);
+      return { status: 'failed' };
+    }
+    return data ? { status: 'ok', profile: data as UserProfile } : { status: 'missing' };
+  } catch (err) {
+    console.error('[AuthContext] Unexpected error fetching profile:', err);
+    return { status: 'failed' };
+  }
+};
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [user, setUser] = useState<User | null>(null);
-  const [profile, setProfile] = useState<UserProfile | null>(null);
-  const [loading, setLoading] = useState<boolean>(true);
+  const [profile, setProfile] = useState<UserProfile | null>(readCachedProfile);
+  const [loading, setLoading] = useState<boolean>(() => !profile);
+  const profileRef = useRef<UserProfile | null>(profile);
+  const freshUserIdRef = useRef<string | null>(null);
+  const inFlightRef = useRef<{ userId: string; promise: Promise<void> } | null>(null);
 
-  // Fetch the profile for a given user ID
-  const fetchProfile = async (userId: string): Promise<UserProfile | null> => {
-    console.log(`[AuthContext] fetchProfile started for userId: ${userId}`);
-    try {
-      const { data, error } = await supabase
-        .from('perfis')
-        .select('*')
-        .eq('id', userId)
-        .single();
+  const applyProfile = (next: UserProfile | null) => {
+    writeCachedProfile(next);
+    // Perfil igual não troca de referência: a tela aberta não é redesenhada à toa.
+    if (JSON.stringify(next) === JSON.stringify(profileRef.current)) return;
+    const openingOrClosing = Boolean(next) !== Boolean(profileRef.current);
+    profileRef.current = next;
+    if (openingOrClosing) withViewTransition(() => setProfile(next));
+    else setProfile(next);
+  };
 
-      if (error) {
-        console.error('[AuthContext] Error fetching profile:', error);
-        return null;
+  const loadProfile = (userId: string): Promise<void> => {
+    if (inFlightRef.current?.userId === userId) return inFlightRef.current.promise;
+
+    const promise = fetchProfile(userId).then((result) => {
+      // Saiu ou trocou de usuário enquanto a resposta vinha.
+      if (inFlightRef.current?.userId !== userId) return;
+      inFlightRef.current = null;
+      if (result.status === 'ok') {
+        freshUserIdRef.current = userId;
+        applyProfile(result.profile);
+      } else if (result.status === 'missing') {
+        applyProfile(null);
       }
-      console.log('[AuthContext] Profile fetched successfully:', data);
-      return data as UserProfile;
-    } catch (err) {
-      console.error('[AuthContext] Unexpected error fetching profile:', err);
-      return null;
-    }
+      // 'failed' (sem internet): segue com o perfil guardado no aparelho.
+      setLoading(false);
+    });
+    inFlightRef.current = { userId, promise };
+    return promise;
+  };
+
+  const closeSession = () => {
+    inFlightRef.current = null;
+    freshUserIdRef.current = null;
+    setUser(null);
+    applyProfile(null);
+    setLoading(false);
   };
 
   const refreshProfile = async () => {
-    if (user) {
-      const prof = await fetchProfile(user.id);
-      setProfile(prof);
-    }
+    if (user) await loadProfile(user.id);
   };
 
   useEffect(() => {
     let active = true;
-    console.log('[AuthContext] Initializing auth provider...');
 
-    // Safety timeout: if loading is still true after 5s, force it to false to prevent infinite hanging
+    // Rede muito lenta e nenhum perfil guardado: libera a tela de login.
     const safetyTimeout = setTimeout(() => {
-      if (active && loading) {
-        console.warn('[AuthContext] Initialization took longer than 5 seconds. Forcing loading to false.');
+      if (active) setLoading(false);
+    }, 12000);
+
+    // Este callback não pode esperar consultas: o Supabase só termina de abrir a sessão
+    // depois que ele retorna, e a consulta só sai depois que a sessão abre.
+    const { data } = supabase.auth.onAuthStateChange((event, session) => {
+      if (!active) return;
+
+      if (session?.user) {
+        const userId = session.user.id;
+        setUser(session.user);
+        // Ao minimizar ou trocar de janela o Supabase reemite SIGNED_IN.
+        if (freshUserIdRef.current === userId) return;
+        if (profileRef.current && profileRef.current.id !== userId) applyProfile(null);
+        setTimeout(() => {
+          if (active) void loadProfile(userId);
+        }, 0);
+        return;
+      }
+
+      // Sem internet a sessão vencida não renova, mas continua salva no aparelho.
+      if (event !== 'SIGNED_OUT' && readCachedProfile()) {
         setLoading(false);
+        return;
       }
-    }, 5000);
-
-    // 1. Get initial session
-    const getInitialSession = async () => {
-      console.log('[AuthContext] Fetching initial session...');
-      try {
-        const { data: { session } } = await supabase.auth.getSession();
-        console.log('[AuthContext] Initial session retrieved:', session ? `User ID: ${session.user.id}` : 'No session');
-        
-        if (active) {
-          if (session) {
-            setUser(session.user);
-            const prof = await fetchProfile(session.user.id);
-            setProfile(prof);
-          } else {
-            setUser(null);
-            setProfile(null);
-          }
-        }
-      } catch (err) {
-        console.error('[AuthContext] Error getting initial session:', err);
-      } finally {
-        if (active) {
-          console.log('[AuthContext] Finished getInitialSession, setting loading to false');
-          setLoading(false);
-        }
-      }
-    };
-
-    getInitialSession();
-
-    // 2. Listen for auth changes
-    let subscription: any = null;
-    try {
-      console.log('[AuthContext] Setting up onAuthStateChange listener...');
-      const res = supabase.auth.onAuthStateChange(
-        async (event, session) => {
-          console.log(`[AuthContext] onAuthStateChange event fired: ${event}`, session ? `User ID: ${session.user.id}` : 'No session');
-          if (!active) return;
-          
-          try {
-            setLoading(true);
-            const prof = session ? await fetchProfile(session.user.id) : null;
-            const commit = () => {
-              setUser(session?.user ?? null);
-              setProfile(prof);
-              if (active) setLoading(false);
-            };
-            if (event === 'SIGNED_IN' || event === 'SIGNED_OUT') withViewTransition(commit);
-            else commit();
-          } catch (err) {
-            console.error('[AuthContext] Error in onAuthStateChange callback:', err);
-            if (active) setLoading(false);
-          }
-        }
-      );
-      subscription = res.data?.subscription;
-    } catch (err) {
-      console.error('[AuthContext] Error registering onAuthStateChange listener:', err);
-      if (active) {
-        setLoading(false);
-      }
-    }
+      closeSession();
+    });
 
     return () => {
-      console.log('[AuthContext] Cleaning up auth provider...');
       active = false;
       clearTimeout(safetyTimeout);
-      if (subscription) {
-        subscription.unsubscribe();
-      }
+      data.subscription.unsubscribe();
     };
   }, []);
 
   const signIn = async (username: string, password: string) => {
     try {
-      setLoading(true);
-      const email = formatUsernameToEmail(username);
-      
-      const { error } = await supabase.auth.signInWithPassword({
-        email,
+      const { data, error } = await supabase.auth.signInWithPassword({
+        email: formatUsernameToEmail(username),
         password,
       });
+      if (error) return { error };
 
-      if (error) {
-        return { error };
+      await loadProfile(data.user.id);
+      if (!profileRef.current) {
+        return { error: new Error('não foi possível carregar o seu perfil. Tente de novo.') };
       }
-
       return { error: null };
     } catch (err) {
       return { error: err as Error };
-    } finally {
-      setLoading(false);
     }
   };
 
   const signOut = async () => {
-    setLoading(true);
+    clearScreen();
     await supabase.auth.signOut();
-    setUser(null);
-    setProfile(null);
-    setLoading(false);
+    closeSession();
   };
 
   return (

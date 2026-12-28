@@ -3,19 +3,86 @@ import { keepPreviousData, QueryClient, QueryClientProvider, useQuery, useQueryC
 import { useAuth, type UserRole } from '../context/AuthContext';
 import { supabase, SELLER_CHANNELS, mesmoCanal, normalizeCarteira, uniqueCarteiras } from '../services/supabase';
 import { fetchPanelClientes, fetchPanelFamilias, fetchPanelMarcas, fetchPanelPesquisas, fetchPanelProdutos, fetchPanelUsers, fetchPanelZonas } from '../services/adminQueries';
+import { findClienteRepetido, findProdutoRepetido, findUsuarioRepetido, isDuplicateKey } from '../services/duplicates';
 import { toast } from 'sonner';
 import { CarteiraPicker } from '../components/CarteiraPicker';
 import { SkeletonList } from '../components/SkeletonList';
 import { ThemeToggle } from '../components/ThemeToggle';
-import { InstallPwaButton } from '../components/InstallPwaButton';
+import { AccountMenu } from '../components/AccountMenu';
+import { DownloadApkButton } from '../components/DownloadApkButton';
 import { useOverlayBack, withViewTransition } from '../services/nativeUi';
+import { readScreen, writeScreen } from '../services/screenMemory';
 import { 
   Users, Building, FolderKanban, Tag, ShoppingBag, 
   Plus, LogOut, Search, RefreshCw, FileSpreadsheet, Edit2, Trash2,
-  MapPin, ChevronLeft, ChevronRight, X, KeyRound
+  MapPin, ChevronLeft, ChevronRight, ChevronDown, X, KeyRound, ClipboardList, SlidersHorizontal
 } from 'lucide-react';
 
 type TabType = 'pesquisas' | 'usuarios' | 'clientes' | 'familias' | 'marcas' | 'produtos';
+
+const ADMIN_TABS: TabType[] = ['pesquisas', 'usuarios', 'clientes', 'familias', 'marcas', 'produtos'];
+
+type AdminDraft = {
+  activeTab?: TabType;
+  searchQuery?: string;
+  clientSearch?: string;
+  userNome?: string;
+  userUsername?: string;
+  userRegra?: UserRole;
+  userCanal?: string;
+  userGerenteId?: string;
+  userCarteiras?: string[];
+  cliCodigo?: string;
+  cliNome?: string;
+  cliCanal?: string;
+  cliSubcanal?: string;
+  cliZona?: string;
+  cliAtivo?: boolean;
+  famNome?: string;
+  marcaNome?: string;
+  marcaConcorrente?: boolean;
+  prodNome?: string;
+  prodFamiliaId?: string;
+  prodMarcaId?: string;
+  prodAtivo?: boolean;
+  editingItem?: { type: TabType; data: any } | null;
+  editName?: string;
+  editField2?: string;
+  editField3?: string;
+  editField4?: string;
+  editField5?: string;
+  editCheck?: boolean;
+  editUserCanal?: string;
+  editUserCarteiras?: string[];
+  editUserGerenteId?: string;
+  selectedClientDetails?: any | null;
+  clientSubTab?: 'cadastro' | 'historico' | 'precos';
+  clientEditNome?: string;
+  clientEditCodigo?: string;
+  clientEditCanal?: string;
+  clientEditSubcanal?: string;
+  clientEditZona?: string;
+  clientEditAtivo?: boolean;
+  currentPagePesquisas?: number;
+  filterStartDate?: string;
+  filterEndDate?: string;
+  filterVendedor?: string;
+  filterCliente?: string;
+  filterCanal?: string;
+  filterSubcanal?: string;
+  filterFamilia?: string;
+  filterMarca?: string;
+  filterProduto?: string;
+  selectedSurvey?: any | null;
+};
+
+function asText(value: unknown, fallback = '') {
+  return typeof value === 'string' ? value : fallback;
+}
+
+function asTab(value: unknown): TabType {
+  return typeof value === 'string' && ADMIN_TABS.includes(value as TabType) ? value as TabType : 'pesquisas';
+}
 
 const adminQueryClient = new QueryClient({
   defaultOptions: {
@@ -31,92 +98,119 @@ const adminQueryClient = new QueryClient({
 const AdminDashboardScreen: React.FC = () => {
   const { profile, signOut } = useAuth();
   const queryClient = useQueryClient();
-  const [activeTab, setActiveTab] = useState<TabType>('pesquisas');
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const [draft] = useState(() => readScreen<AdminDraft>('admin') ?? {});
+  const [activeTab, setActiveTab] = useState<TabType>(asTab(draft.activeTab));
   const [loading, setLoading] = useState(false);
 
   // Search filters
-  const [searchQuery, setSearchQuery] = useState('');
-  const [clientSearch, setClientSearch] = useState('');
+  const [searchQuery, setSearchQuery] = useState(asText(draft.searchQuery));
+  const [clientSearch, setClientSearch] = useState(asText(draft.clientSearch));
 
   // --- FORM STATES ---
   // User Form
-  const [userNome, setUserNome] = useState('');
-  const [userUsername, setUserUsername] = useState('');
+  const [userNome, setUserNome] = useState(asText(draft.userNome));
+  const [userUsername, setUserUsername] = useState(asText(draft.userUsername));
   const [userPassword, setUserPassword] = useState('');
-  const [userRegra, setUserRegra] = useState<UserRole>('Vendedor');
-  const [userCanal, setUserCanal] = useState('');
-  const [userGerenteId, setUserGerenteId] = useState('');
+  const [userRegra, setUserRegra] = useState<UserRole>(
+    draft.userRegra === 'Administrador' || draft.userRegra === 'Gerente' || draft.userRegra === 'Vendedor'
+      ? draft.userRegra
+      : 'Vendedor'
+  );
+  const [userCanal, setUserCanal] = useState(asText(draft.userCanal));
+  const [userGerenteId, setUserGerenteId] = useState(asText(draft.userGerenteId));
 
   // Cliente Form
-  const [cliCodigo, setCliCodigo] = useState('');
-  const [cliNome, setCliNome] = useState('');
-  const [cliCanal, setCliCanal] = useState('');
-  const [cliSubcanal, setCliSubcanal] = useState('');
-  const [cliZona, setCliZona] = useState('');
-  const [cliAtivo, setCliAtivo] = useState(true);
+  const [cliCodigo, setCliCodigo] = useState(asText(draft.cliCodigo));
+  const [cliNome, setCliNome] = useState(asText(draft.cliNome));
+  const [cliCanal, setCliCanal] = useState(asText(draft.cliCanal));
+  const [cliSubcanal, setCliSubcanal] = useState(asText(draft.cliSubcanal));
+  const [cliZona, setCliZona] = useState(asText(draft.cliZona));
+  const [cliAtivo, setCliAtivo] = useState(draft.cliAtivo !== false);
   const [importingExcel, setImportingExcel] = useState(false);
 
   // Família Form
-  const [famNome, setFamNome] = useState('');
+  const [famNome, setFamNome] = useState(asText(draft.famNome));
 
   // Marca Form
-  const [marcaNome, setMarcaNome] = useState('');
-  const [marcaConcorrente, setMarcaConcorrente] = useState(false);
+  const [marcaNome, setMarcaNome] = useState(asText(draft.marcaNome));
+  const [marcaConcorrente, setMarcaConcorrente] = useState(Boolean(draft.marcaConcorrente));
 
   // Produto Form
-  const [prodNome, setProdNome] = useState('');
-  const [prodFamiliaId, setProdFamiliaId] = useState('');
-  const [prodMarcaId, setProdMarcaId] = useState('');
-  const [prodAtivo, setProdAtivo] = useState(true);
+  const [prodNome, setProdNome] = useState(asText(draft.prodNome));
+  const [prodFamiliaId, setProdFamiliaId] = useState(asText(draft.prodFamiliaId));
+  const [prodMarcaId, setProdMarcaId] = useState(asText(draft.prodMarcaId));
+  const [prodAtivo, setProdAtivo] = useState(draft.prodAtivo !== false);
 
   // Generic Edit states
-  const [editingItem, setEditingItem] = useState<{ type: TabType, data: any } | null>(null);
-  const [editName, setEditName] = useState('');
-  const [editField2, setEditField2] = useState('');
-  const [editField3, setEditField3] = useState('');
-  const [editField4, setEditField4] = useState('');
-  const [editField5, setEditField5] = useState('');
-  const [editCheck, setEditCheck] = useState(false);
-  const [editUserCanal, setEditUserCanal] = useState('');
-  const [userCarteiras, setUserCarteiras] = useState<string[]>([]);
-  const [editUserCarteiras, setEditUserCarteiras] = useState<string[]>([]);
-  const [editUserGerenteId, setEditUserGerenteId] = useState('');
+  const [editingItem, setEditingItem] = useState<{ type: TabType, data: any } | null>(
+    draft.editingItem && ADMIN_TABS.includes(draft.editingItem.type) && draft.editingItem.data
+      ? draft.editingItem
+      : null
+  );
+  const [editName, setEditName] = useState(asText(draft.editName));
+  const [editField2, setEditField2] = useState(asText(draft.editField2));
+  const [editField3, setEditField3] = useState(asText(draft.editField3));
+  const [editField4, setEditField4] = useState(asText(draft.editField4));
+  const [editField5, setEditField5] = useState(asText(draft.editField5));
+  const [editCheck, setEditCheck] = useState(Boolean(draft.editCheck));
+  const [editUserCanal, setEditUserCanal] = useState(asText(draft.editUserCanal));
+  const [userCarteiras, setUserCarteiras] = useState<string[]>(
+    Array.isArray(draft.userCarteiras) ? draft.userCarteiras.filter((item) => typeof item === 'string') : []
+  );
+  const [editUserCarteiras, setEditUserCarteiras] = useState<string[]>(
+    Array.isArray(draft.editUserCarteiras) ? draft.editUserCarteiras.filter((item) => typeof item === 'string') : []
+  );
+  const [editUserGerenteId, setEditUserGerenteId] = useState(asText(draft.editUserGerenteId));
 
   // --- MODULO 2: NEW STATES ---
   // Client Details CRM Modal states
-  const [selectedClientDetails, setSelectedClientDetails] = useState<any | null>(null);
-  const [clientSubTab, setClientSubTab] = useState<'cadastro' | 'historico' | 'precos'>('cadastro');
+  const [selectedClientDetails, setSelectedClientDetails] = useState<any | null>(
+    draft.selectedClientDetails && typeof draft.selectedClientDetails === 'object' && draft.selectedClientDetails.id
+      ? draft.selectedClientDetails
+      : null
+  );
+  const [clientSubTab, setClientSubTab] = useState<'cadastro' | 'historico' | 'precos'>(
+    draft.clientSubTab === 'historico' || draft.clientSubTab === 'precos' ? draft.clientSubTab : 'cadastro'
+  );
   const [clientHistory, setClientHistory] = useState<any[]>([]);
   const [loadingClientHistory, setLoadingClientHistory] = useState(false);
   const [selectedClientProductId, setSelectedClientProductId] = useState('');
 
   // Modulo 2: Client Edit Details
-  const [clientEditNome, setClientEditNome] = useState('');
-  const [clientEditCodigo, setClientEditCodigo] = useState('');
-  const [clientEditCanal, setClientEditCanal] = useState('');
-  const [clientEditSubcanal, setClientEditSubcanal] = useState('');
-  const [clientEditZona, setClientEditZona] = useState('');
-  const [clientEditAtivo, setClientEditAtivo] = useState(true);
+  const [clientEditNome, setClientEditNome] = useState(asText(draft.clientEditNome));
+  const [clientEditCodigo, setClientEditCodigo] = useState(asText(draft.clientEditCodigo));
+  const [clientEditCanal, setClientEditCanal] = useState(asText(draft.clientEditCanal));
+  const [clientEditSubcanal, setClientEditSubcanal] = useState(asText(draft.clientEditSubcanal));
+  const [clientEditZona, setClientEditZona] = useState(asText(draft.clientEditZona));
+  const [clientEditAtivo, setClientEditAtivo] = useState(draft.clientEditAtivo !== false);
 
   // Pesquisas tab lists & pagination states
-  const [currentPagePesquisas, setCurrentPagePesquisas] = useState(1);
+  const [currentPagePesquisas, setCurrentPagePesquisas] = useState(
+    typeof draft.currentPagePesquisas === 'number' && draft.currentPagePesquisas > 0 ? draft.currentPagePesquisas : 1
+  );
   const itemsPerPagePesquisas = 10;
 
+  const defaultStart = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString().split('T')[0];
+  const defaultEnd = new Date().toISOString().split('T')[0];
+
   // Filters for Pesquisas dashboard
-  const [filterStartDate, setFilterStartDate] = useState(
-    new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString().split('T')[0] // default last 30 days
-  );
-  const [filterEndDate, setFilterEndDate] = useState(new Date().toISOString().split('T')[0]);
-  const [filterVendedor, setFilterVendedor] = useState('');
-  const [filterCliente, setFilterCliente] = useState('');
-  const [filterCanal, setFilterCanal] = useState('');
-  const [filterSubcanal, setFilterSubcanal] = useState('');
-  const [filterFamilia, setFilterFamilia] = useState('');
-  const [filterMarca, setFilterMarca] = useState('');
-  const [filterProduto, setFilterProduto] = useState('');
+  const [filterStartDate, setFilterStartDate] = useState(asText(draft.filterStartDate, defaultStart));
+  const [filterEndDate, setFilterEndDate] = useState(asText(draft.filterEndDate, defaultEnd));
+  const [filterVendedor, setFilterVendedor] = useState(asText(draft.filterVendedor));
+  const [filterCliente, setFilterCliente] = useState(asText(draft.filterCliente));
+  const [filterCanal, setFilterCanal] = useState(asText(draft.filterCanal));
+  const [filterSubcanal, setFilterSubcanal] = useState(asText(draft.filterSubcanal));
+  const [filterFamilia, setFilterFamilia] = useState(asText(draft.filterFamilia));
+  const [filterMarca, setFilterMarca] = useState(asText(draft.filterMarca));
+  const [filterProduto, setFilterProduto] = useState(asText(draft.filterProduto));
 
   // Selected Survey for Drill-Down details view modal
-  const [selectedSurvey, setSelectedSurvey] = useState<any | null>(null);
+  const [selectedSurvey, setSelectedSurvey] = useState<any | null>(
+    draft.selectedSurvey && typeof draft.selectedSurvey === 'object' && draft.selectedSurvey.id
+      ? draft.selectedSurvey
+      : null
+  );
 
   // Password Modal State
   const [showPasswordModal, setShowPasswordModal] = useState(false);
@@ -125,6 +219,70 @@ const AdminDashboardScreen: React.FC = () => {
   const [passwordLoading, setPasswordLoading] = useState(false);
   const [passwordError, setPasswordError] = useState<string | null>(null);
   const [passwordSuccess, setPasswordSuccess] = useState<string | null>(null);
+
+  useEffect(() => {
+    writeScreen('admin', {
+      activeTab,
+      searchQuery,
+      clientSearch,
+      userNome,
+      userUsername,
+      userRegra,
+      userCanal,
+      userGerenteId,
+      userCarteiras,
+      cliCodigo,
+      cliNome,
+      cliCanal,
+      cliSubcanal,
+      cliZona,
+      cliAtivo,
+      famNome,
+      marcaNome,
+      marcaConcorrente,
+      prodNome,
+      prodFamiliaId,
+      prodMarcaId,
+      prodAtivo,
+      editingItem,
+      editName,
+      editField2,
+      editField3,
+      editField4,
+      editField5,
+      editCheck,
+      editUserCanal,
+      editUserCarteiras,
+      editUserGerenteId,
+      selectedClientDetails,
+      clientSubTab,
+      clientEditNome,
+      clientEditCodigo,
+      clientEditCanal,
+      clientEditSubcanal,
+      clientEditZona,
+      clientEditAtivo,
+      currentPagePesquisas,
+      filterStartDate,
+      filterEndDate,
+      filterVendedor,
+      filterCliente,
+      filterCanal,
+      filterSubcanal,
+      filterFamilia,
+      filterMarca,
+      filterProduto,
+      selectedSurvey,
+    });
+  }, [
+    activeTab, searchQuery, clientSearch, userNome, userUsername, userRegra, userCanal, userGerenteId, userCarteiras,
+    cliCodigo, cliNome, cliCanal, cliSubcanal, cliZona, cliAtivo, famNome, marcaNome, marcaConcorrente,
+    prodNome, prodFamiliaId, prodMarcaId, prodAtivo, editingItem, editName, editField2, editField3, editField4, editField5,
+    editCheck, editUserCanal, editUserCarteiras, editUserGerenteId, selectedClientDetails, clientSubTab,
+    clientEditNome, clientEditCodigo, clientEditCanal, clientEditSubcanal, clientEditZona, clientEditAtivo,
+    currentPagePesquisas, filterStartDate, filterEndDate, filterVendedor, filterCliente, filterCanal, filterSubcanal,
+    filterFamilia, filterMarca, filterProduto, selectedSurvey,
+  ]);
 
   const handleUpdatePassword = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -268,6 +426,11 @@ const AdminDashboardScreen: React.FC = () => {
     }
   };
 
+  useEffect(() => {
+    const clientId = draft.selectedClientDetails?.id;
+    if (typeof clientId === 'string' && clientId) loadClientHistory(clientId);
+  }, [draft.selectedClientDetails?.id]);
+
   const handleOpenClientDetails = (client: any) => {
     setSelectedClientDetails(client);
     setClientSubTab('cadastro');
@@ -287,12 +450,18 @@ const AdminDashboardScreen: React.FC = () => {
     try {
       const now = new Date().toISOString();
       const updatedUser = profile?.nome || 'Sistema';
+      const codigo = clientEditCodigo.trim().toUpperCase();
+      const canal = clientEditCanal.trim();
+      const repetido = await findClienteRepetido(codigo, canal, selectedClientDetails.id);
+      if (repetido) {
+        throw new Error(`Já existe o cliente "${repetido.nome_cliente}" com o código ${codigo} no canal ${canal}.`);
+      }
       const { error } = await supabase
         .from('clientes')
         .update({
           nome_cliente: clientEditNome.trim(),
-          codigo_cliente: clientEditCodigo.trim().toUpperCase(),
-          canal: clientEditCanal.trim(),
+          codigo_cliente: codigo,
+          canal,
           subcanal: clientEditSubcanal.trim(),
           zona: normalizeCarteira(clientEditZona),
           ativo: clientEditAtivo,
@@ -377,8 +546,15 @@ const AdminDashboardScreen: React.FC = () => {
 
     try {
       setLoading(true);
-      
+
       const targetUsername = userUsername.trim().toLowerCase();
+      if (userRegra === 'Vendedor') {
+        const repetido = await findUsuarioRepetido(targetUsername);
+        if (repetido) {
+          const quem = repetido.regra === 'Vendedor' ? 'vendedor' : 'usuário';
+          throw new Error(`Já existe um ${quem} com o login @${targetUsername}.`);
+        }
+      }
       const { error } = await supabase.rpc('criar_usuario', {
         p_username: targetUsername,
         p_password: userPassword,
@@ -417,7 +593,10 @@ const AdminDashboardScreen: React.FC = () => {
       setUserCarteiras([]);
       loadUsers();
     } catch (err: any) {
-      triggerNotification('error', `Erro ao criar usuário: ${err.message || err}`);
+      const message = isDuplicateKey(err)
+        ? `Já existe um usuário com o login @${userUsername.trim().toLowerCase()}.`
+        : (err.message || err);
+      triggerNotification('error', `Erro ao criar usuário: ${message}`);
     } finally {
       setLoading(false);
     }
@@ -433,10 +612,16 @@ const AdminDashboardScreen: React.FC = () => {
 
     try {
       setLoading(true);
+      const codigo = cliCodigo.trim().toUpperCase();
+      const canal = cliCanal.trim();
+      const repetido = await findClienteRepetido(codigo, canal);
+      if (repetido) {
+        throw new Error(`Já existe o cliente "${repetido.nome_cliente}" com o código ${codigo} no canal ${canal}.`);
+      }
       const { error } = await supabase.from('clientes').insert({
-        codigo_cliente: cliCodigo.trim().toUpperCase(),
+        codigo_cliente: codigo,
         nome_cliente: cliNome.trim(),
-        canal: cliCanal.trim(),
+        canal,
         subcanal: cliSubcanal.trim(),
         zona: normalizeCarteira(cliZona),
         ativo: cliAtivo,
@@ -455,7 +640,10 @@ const AdminDashboardScreen: React.FC = () => {
       loadClientes();
       loadZonas();
     } catch (err: any) {
-      triggerNotification('error', `Erro ao salvar cliente: ${err.message || err}`);
+      const message = isDuplicateKey(err)
+        ? `Já existe um cliente com o código ${cliCodigo.trim().toUpperCase()} no canal ${cliCanal.trim()}.`
+        : (err.message || err);
+      triggerNotification('error', `Erro ao salvar cliente: ${message}`);
     } finally {
       setLoading(false);
     }
@@ -648,12 +836,18 @@ const AdminDashboardScreen: React.FC = () => {
         loadUsers();
       } 
       else if (editingItem.type === 'clientes') {
+        const codigo = editField2.trim().toUpperCase();
+        const canal = editField3.trim();
+        const repetido = await findClienteRepetido(codigo, canal, editingItem.data.id);
+        if (repetido) {
+          throw new Error(`Já existe o cliente "${repetido.nome_cliente}" com o código ${codigo} no canal ${canal}.`);
+        }
         const { error } = await supabase
           .from('clientes')
           .update({
             nome_cliente: editName.trim(),
-            codigo_cliente: editField2.trim().toUpperCase(),
-            canal: editField3.trim(),
+            codigo_cliente: codigo,
+            canal,
             subcanal: editField4.trim(),
             zona: normalizeCarteira(editField5 || ''),
             ativo: editCheck,
@@ -693,6 +887,10 @@ const AdminDashboardScreen: React.FC = () => {
         loadMarcas();
       }
       else if (editingItem.type === 'produtos') {
+        const repetido = await findProdutoRepetido(editName, editField2, editField3, editingItem.data.id);
+        if (repetido) {
+          throw new Error(`Já existe um produto chamado "${editName.trim()}" nessa família e marca.`);
+        }
         const { error } = await supabase
           .from('produtos')
           .update({
@@ -712,7 +910,8 @@ const AdminDashboardScreen: React.FC = () => {
       setEditingItem(null);
     } catch (err: any) {
       console.error(err);
-      triggerNotification('error', `Erro ao atualizar: ${err.message || err}`);
+      const message = isDuplicateKey(err) ? 'Esse cadastro já existe.' : (err.message || err);
+      triggerNotification('error', `Erro ao atualizar: ${message}`);
     } finally {
       setLoading(false);
     }
@@ -844,6 +1043,10 @@ const AdminDashboardScreen: React.FC = () => {
 
     try {
       setLoading(true);
+      const repetido = await findProdutoRepetido(prodNome, prodFamiliaId, prodMarcaId);
+      if (repetido) {
+        throw new Error(`Já existe um produto chamado "${prodNome.trim()}" nessa família e marca.`);
+      }
       const { error } = await supabase.from('produtos').insert({
         nome: prodNome.trim(),
         familia_id: prodFamiliaId,
@@ -861,7 +1064,10 @@ const AdminDashboardScreen: React.FC = () => {
       setProdAtivo(true);
       loadProdutos();
     } catch (err: any) {
-      triggerNotification('error', `Erro ao salvar produto: ${err.message || err}`);
+      const message = isDuplicateKey(err)
+        ? `Já existe um produto chamado "${prodNome.trim()}" nessa família e marca.`
+        : (err.message || err);
+      triggerNotification('error', `Erro ao salvar produto: ${message}`);
     } finally {
       setLoading(false);
     }
@@ -1117,211 +1323,120 @@ const AdminDashboardScreen: React.FC = () => {
     (p.marcas && p.marcas.nome.toLowerCase().includes(searchQuery.toLowerCase()))
   );
 
+  const tabs = [
+    { id: 'pesquisas', label: 'Pesquisas', icon: <ClipboardList size={20} />, visible: true },
+    { id: 'clientes', label: 'Clientes', icon: <Building size={20} />, visible: true },
+    { id: 'usuarios', label: 'Usuários', icon: <Users size={20} />, visible: true },
+    { id: 'familias', label: 'Famílias', icon: <FolderKanban size={20} />, visible: profile?.regra !== 'Gerente' },
+    { id: 'marcas', label: 'Marcas', icon: <Tag size={20} />, visible: profile?.regra !== 'Gerente' },
+    { id: 'produtos', label: 'Produtos', icon: <ShoppingBag size={20} />, visible: profile?.regra !== 'Gerente' },
+  ].filter((tab) => tab.visible);
+
+  const activeFilters = [filterVendedor, filterCliente, filterCanal, filterSubcanal, filterFamilia, filterMarca, filterProduto].filter(Boolean).length;
+  const roleLabel = [profile?.regra, profile?.canal].filter(Boolean).join(', ');
+
   return (
-    <div className="admin-layout animate-fade">
-      {/* Left Sidebar (Desktop side nav) */}
+    <div className="admin-layout">
       <aside className="admin-sidebar">
-        {/* Logo Brand Header */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: '12px', marginBottom: '28px', borderBottom: '1px solid var(--border-color)', paddingBottom: '16px' }}>
-          <div style={{
-            width: '42px',
-            height: '42px',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            borderRadius: '10px',
-            backgroundColor: 'rgba(16, 185, 129, 0.1)',
-            padding: '4px'
-          }}>
-            <img src="/img/Logo Guaracamp.png" alt="Logo" style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain' }} />
-          </div>
+        <div className="admin-brand">
+          <img src="/img/logo-guaracamp.png" alt="Guaracamp" width={360} height={247} />
           <div>
-            <h1 style={{ fontSize: '1.25rem', fontWeight: '800', letterSpacing: '-0.02em', margin: 0 }}>
-              Guara<span style={{ color: 'var(--primary)' }}>camp</span>
-            </h1>
-            <span className="badge badge-admin" style={{ fontSize: '0.55rem', padding: '1px 6px', textTransform: 'uppercase', letterSpacing: '0.05em' }}>Painel Geral</span>
+            <strong>{profile?.nome}</strong>
+            <span>{roleLabel}</span>
+          </div>
+          <div className="admin-brand-actions">
+            <AccountMenu
+              name={profile?.nome}
+              detail={roleLabel}
+              onChangePassword={() => setShowPasswordModal(true)}
+              onSignOut={signOut}
+            />
           </div>
         </div>
 
-        {/* User Card inside Sidebar */}
-        <div className="glass-panel" style={{ padding: '14px', marginBottom: '24px', display: 'flex', flexDirection: 'column', gap: '4px' }}>
-          <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)', fontWeight: '700', textTransform: 'uppercase' }}>Usuário Conectado</div>
-          <div style={{ fontSize: '0.9rem', fontWeight: '700', color: 'var(--text-primary)' }}>{profile?.nome}</div>
-          <div style={{ display: 'flex', gap: '4px', marginTop: '2px', flexWrap: 'wrap' }}>
-            <span className={`badge badge-${profile?.regra.toLowerCase()}`} style={{ fontSize: '0.55rem', padding: '1px 5px' }}>
-              {profile?.regra}
-            </span>
-            {profile?.canal && (
-              <span className="badge" style={{ fontSize: '0.55rem', padding: '1px 5px' }}>{profile.canal}</span>
-            )}
-          </div>
-        </div>
-
-        {/* Navigation Sidebar List */}
-        <nav style={{ display: 'flex', flexDirection: 'column', gap: '6px', flex: 1 }}>
-          {[
-            { id: 'pesquisas', label: 'Pesquisas', icon: <ShoppingBag size={18} />, visible: true },
-            { id: 'clientes', label: 'Clientes', icon: <Building size={18} />, visible: true },
-            { id: 'usuarios', label: 'Usuários', icon: <Users size={18} />, visible: true },
-            { id: 'familias', label: 'Famílias', icon: <FolderKanban size={18} />, visible: profile?.regra !== 'Gerente' },
-            { id: 'marcas', label: 'Marcas', icon: <Tag size={18} />, visible: profile?.regra !== 'Gerente' },
-            { id: 'produtos', label: 'Produtos', icon: <ShoppingBag size={18} />, visible: profile?.regra !== 'Gerente' },
-          ].filter(tab => tab.visible).map((tab) => (
+        <nav className="admin-nav" aria-label="Seções do painel">
+          {tabs.map((tab) => (
             <button
               key={tab.id}
-              onClick={() => openTab(tab.id as TabType)}
-              className="btn btn-secondary"
-              style={{
-                width: '100%',
-                minHeight: '44px',
-                height: '44px',
-                padding: '0 16px',
-                fontSize: '0.9rem',
-                fontWeight: '700',
-                borderRadius: 'var(--border-radius-md)',
-                backgroundColor: activeTab === tab.id ? 'var(--primary)' : 'transparent',
-                color: activeTab === tab.id ? 'var(--on-primary)' : 'var(--text-secondary)',
-                border: 'none',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'flex-start',
-                gap: '12px',
-                transition: 'all var(--transition-normal)',
-                boxShadow: activeTab === tab.id ? 'var(--shadow-primary)' : 'none',
+              type="button"
+              aria-current={activeTab === tab.id ? 'page' : undefined}
+              onClick={(event) => {
+                event.currentTarget.scrollIntoView({ block: 'nearest', inline: 'center' });
+                openTab(tab.id as TabType);
               }}
             >
-              <span style={{ color: activeTab === tab.id ? 'var(--on-primary)' : 'var(--primary)', display: 'flex', alignItems: 'center' }}>
-                {tab.icon}
-              </span>
+              {tab.icon}
               <span>{tab.label}</span>
             </button>
           ))}
         </nav>
 
-        {/* Footer Actions inside Sidebar */}
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', borderTop: '1px solid var(--border-color)', paddingTop: '16px' }}>
-          <InstallPwaButton variant="block" />
-          <button
-            onClick={() => setShowPasswordModal(true)}
-            className="btn btn-secondary"
-            style={{
-              width: '100%',
-              minHeight: '40px',
-              height: '40px',
-              padding: '0 14px',
-              fontSize: '0.85rem',
-              fontWeight: '600',
-              borderRadius: 'var(--border-radius-md)',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'flex-start',
-              gap: '10px',
-              backgroundColor: 'var(--bg-tertiary)',
-              border: '1px solid var(--border-color)'
-            }}
-          >
-            <KeyRound size={16} color="var(--primary)" />
-            <span>Alterar Senha</span>
+        <div className="admin-footer">
+          <DownloadApkButton />
+          <button type="button" className="menu-item" onClick={() => setShowPasswordModal(true)}>
+            <KeyRound size={20} aria-hidden="true" />
+            <span>Alterar senha</span>
           </button>
-          <button
-            onClick={signOut}
-            className="btn btn-secondary"
-            style={{
-              width: '100%',
-              minHeight: '40px',
-              height: '40px',
-              padding: '0 14px',
-              fontSize: '0.85rem',
-              fontWeight: '600',
-              borderRadius: 'var(--border-radius-md)',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'flex-start',
-              gap: '10px',
-              backgroundColor: 'rgba(239, 68, 68, 0.06)',
-              border: '1px solid rgba(239, 68, 68, 0.12)',
-              color: 'var(--danger)'
-            }}
-          >
-            <LogOut size={16} />
+          <button type="button" className="menu-item" onClick={signOut}>
+            <LogOut size={20} aria-hidden="true" />
             <span>Sair</span>
           </button>
+          <ThemeToggle />
         </div>
       </aside>
 
-      {/* Right side content */}
       <main className="admin-main">
-        {/* Topbar */}
         <header className="admin-topbar">
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-            <h2 style={{ fontSize: '1.15rem', fontWeight: '800', textTransform: 'capitalize', letterSpacing: '-0.015em' }}>
-              Painel Geral / {activeTab}
-            </h2>
-          </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '14px' }}>
-            {/* Global Search Bar input in Topbar */}
-            <div style={{ position: 'relative', width: '220px' }}>
-              <Search size={16} color="var(--text-muted)" style={{ position: 'absolute', left: '12px', top: '50%', transform: 'translateY(-50%)' }} />
-              <input
-                type="text"
-                className="input-field"
-                placeholder="Busca rápida..."
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                style={{ paddingLeft: '34px', height: '36px', fontSize: '0.85rem', borderRadius: 'var(--border-radius-full)' }}
-              />
-            </div>
-            <ThemeToggle />
-          </div>
+          <h2>{tabs.find((tab) => tab.id === activeTab)?.label}</h2>
         </header>
 
-        {/* Content Container */}
         <div className="admin-content">
-          
-          {/* TAB CONTENT */}
 
-          {/* 0. TAB PESQUISAS (Module 2) */}
           {activeTab === 'pesquisas' && (
             <div className="animate-fade">
-          
-          {/* A. INDICADORES SIMPLES */}
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '12px', marginBottom: '16px' }}>
-            <div className="card" style={{ padding: '14px', marginBottom: 0, textAlign: 'center' }}>
-              <span style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', textTransform: 'uppercase', fontWeight: '600' }}>Total Pesquisas</span>
-              <div style={{ fontSize: '1.5rem', fontWeight: 'bold', color: 'var(--primary)', marginTop: '4px' }}>
-                {filteredPesquisas.length}
-              </div>
+
+          <div className="kpis">
+            <div>
+              <strong>{filteredPesquisas.length}</strong>
+              <span>pesquisas</span>
             </div>
-            <div className="card" style={{ padding: '14px', marginBottom: 0, textAlign: 'center' }}>
-              <span style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', textTransform: 'uppercase', fontWeight: '600' }}>Clientes Visitados</span>
-              <div style={{ fontSize: '1.5rem', fontWeight: 'bold', color: 'var(--success)', marginTop: '4px' }}>
-                {new Set(filteredPesquisas.map(p => p.cliente_id)).size}
-              </div>
+            <div>
+              <strong>{new Set(filteredPesquisas.map(p => p.cliente_id)).size}</strong>
+              <span>clientes visitados</span>
             </div>
-            <div className="card" style={{ padding: '14px', marginBottom: 0, textAlign: 'center' }}>
-              <span style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', textTransform: 'uppercase', fontWeight: '600' }}>Prods Pesquisados</span>
-              <div style={{ fontSize: '1.5rem', fontWeight: 'bold', color: '#3b82f6', marginTop: '4px' }}>
-                {new Set(filteredPesquisas.flatMap(p => p.pesquisa_itens?.map((item: any) => item.produto_id) || [])).size}
-              </div>
+            <div>
+              <strong>{new Set(filteredPesquisas.flatMap(p => p.pesquisa_itens?.map((item: any) => item.produto_id) || [])).size}</strong>
+              <span>produtos</span>
             </div>
           </div>
 
           {/* B. FILTROS AVANÇADOS CARD */}
           <div className="card" style={{ marginBottom: '16px' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
-              <h3 style={{ fontSize: '1.05rem', display: 'flex', alignItems: 'center', gap: '6px' }}>
-                <Search size={16} /> Filtros Combinados
+              <h3 style={{ fontSize: '1.05rem', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                <SlidersHorizontal size={18} aria-hidden="true" /> Filtros{activeFilters > 0 ? ` (${activeFilters})` : ''}
               </h3>
+              <div style={{ display: 'flex', alignItems: 'center' }}>
               <button 
                 onClick={handleClearFilters}
                 className="btn btn-text"
-                style={{ fontSize: '0.8rem', padding: '2px 8px', minHeight: 'auto' }}
+                style={{ width: 'auto', minHeight: 'var(--touch-min)' }}
               >
-                Limpar Filtros
+                Limpar
               </button>
+              <button
+                type="button"
+                className="icon-action filters-toggle"
+                aria-expanded={filtersOpen}
+                aria-label={filtersOpen ? 'Fechar filtros' : 'Abrir filtros'}
+                onClick={() => setFiltersOpen((open) => !open)}
+              >
+                <ChevronDown size={22} style={{ transform: filtersOpen ? 'rotate(180deg)' : 'none', transition: 'transform var(--transition-fast)' }} />
+              </button>
+              </div>
             </div>
 
-            <div className="filters-grid">
+            <div className={`filters-grid filters-body${filtersOpen ? '' : ' is-closed'}`}>
               
               {/* Data Inicial */}
               <div className="form-group" style={{ marginBottom: 0 }}>
@@ -1331,7 +1446,7 @@ const AdminDashboardScreen: React.FC = () => {
                   className="input-field" 
                   value={filterStartDate} 
                   onChange={e => { setFilterStartDate(e.target.value); setCurrentPagePesquisas(1); }} 
-                  style={{ height: '40px', padding: '6px 10px', fontSize: '0.9rem' }}
+                  style={{ height: '44px', padding: '6px 12px', fontSize: '0.9rem' }}
                 />
               </div>
 
@@ -1343,7 +1458,7 @@ const AdminDashboardScreen: React.FC = () => {
                   className="input-field" 
                   value={filterEndDate} 
                   onChange={e => { setFilterEndDate(e.target.value); setCurrentPagePesquisas(1); }} 
-                  style={{ height: '40px', padding: '6px 10px', fontSize: '0.9rem' }}
+                  style={{ height: '44px', padding: '6px 12px', fontSize: '0.9rem' }}
                 />
               </div>
 
@@ -1354,7 +1469,7 @@ const AdminDashboardScreen: React.FC = () => {
                   className="input-field" 
                   value={filterVendedor} 
                   onChange={e => { setFilterVendedor(e.target.value); setCurrentPagePesquisas(1); }}
-                  style={{ height: '40px', padding: '6px 10px', fontSize: '0.9rem' }}
+                  style={{ height: '44px', padding: '6px 12px', fontSize: '0.9rem' }}
                 >
                   <option value="">Todos</option>
                   {usersList.filter(u => u.regra === 'Vendedor').map(u => (
@@ -1372,7 +1487,7 @@ const AdminDashboardScreen: React.FC = () => {
                   placeholder="Filtrar cliente..."
                   value={filterCliente}
                   onChange={e => { setFilterCliente(e.target.value); setCurrentPagePesquisas(1); }}
-                  style={{ height: '40px', padding: '6px 10px', fontSize: '0.9rem' }}
+                  style={{ height: '44px', padding: '6px 12px', fontSize: '0.9rem' }}
                 />
               </div>
 
@@ -1383,7 +1498,7 @@ const AdminDashboardScreen: React.FC = () => {
                   className="input-field" 
                   value={filterCanal} 
                   onChange={e => { setFilterCanal(e.target.value); setCurrentPagePesquisas(1); }}
-                  style={{ height: '40px', padding: '6px 10px', fontSize: '0.9rem' }}
+                  style={{ height: '44px', padding: '6px 12px', fontSize: '0.9rem' }}
                 >
                   <option value="">Todos</option>
                   {Array.from(new Set(clientesList.map(c => c.canal).filter(Boolean))).map(canal => (
@@ -1399,7 +1514,7 @@ const AdminDashboardScreen: React.FC = () => {
                   className="input-field" 
                   value={filterSubcanal} 
                   onChange={e => { setFilterSubcanal(e.target.value); setCurrentPagePesquisas(1); }}
-                  style={{ height: '40px', padding: '6px 10px', fontSize: '0.9rem' }}
+                  style={{ height: '44px', padding: '6px 12px', fontSize: '0.9rem' }}
                 >
                   <option value="">Todos</option>
                   {Array.from(new Set(clientesList.map(c => c.subcanal).filter(Boolean))).map(subcanal => (
@@ -1415,7 +1530,7 @@ const AdminDashboardScreen: React.FC = () => {
                   className="input-field" 
                   value={filterFamilia} 
                   onChange={e => { setFilterFamilia(e.target.value); setCurrentPagePesquisas(1); }}
-                  style={{ height: '40px', padding: '6px 10px', fontSize: '0.9rem' }}
+                  style={{ height: '44px', padding: '6px 12px', fontSize: '0.9rem' }}
                 >
                   <option value="">Todas</option>
                   {familiasList.map(f => (
@@ -1431,7 +1546,7 @@ const AdminDashboardScreen: React.FC = () => {
                   className="input-field" 
                   value={filterMarca} 
                   onChange={e => { setFilterMarca(e.target.value); setCurrentPagePesquisas(1); }}
-                  style={{ height: '40px', padding: '6px 10px', fontSize: '0.9rem' }}
+                  style={{ height: '44px', padding: '6px 12px', fontSize: '0.9rem' }}
                 >
                   <option value="">Todas</option>
                   {marcasList.map(m => (
@@ -1447,7 +1562,7 @@ const AdminDashboardScreen: React.FC = () => {
                   className="input-field" 
                   value={filterProduto} 
                   onChange={e => { setFilterProduto(e.target.value); setCurrentPagePesquisas(1); }}
-                  style={{ height: '40px', padding: '6px 10px', fontSize: '0.9rem' }}
+                  style={{ height: '44px', padding: '6px 12px', fontSize: '0.9rem' }}
                 >
                   <option value="">Todos</option>
                   {produtosList.map(p => (
@@ -1475,7 +1590,7 @@ const AdminDashboardScreen: React.FC = () => {
                 </button>
                 <button 
                   onClick={loadPesquisas} 
-                  style={{ background: 'none', border: 'none', color: 'var(--primary)', cursor: 'pointer' }}
+                  className="icon-action" aria-label="Atualizar"
                 >
                   <RefreshCw size={16} className={loadingPesquisas ? 'spin' : ''} />
                 </button>
@@ -1489,7 +1604,7 @@ const AdminDashboardScreen: React.FC = () => {
             ) : (
               <>
                 <div style={{ overflowX: 'auto', margin: '0 -18px' }}>
-                  <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.875rem' }}>
+                  <table className="survey-table" style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.875rem' }}>
                     <thead>
                       <tr style={{ borderBottom: '1px solid var(--border-color)', color: 'var(--text-secondary)' }}>
                         <th style={{ padding: '10px 18px', textAlign: 'left', fontWeight: '600' }}>Data/Hora</th>
@@ -1525,7 +1640,7 @@ const AdminDashboardScreen: React.FC = () => {
                           </td>
                           <td style={{ padding: '12px 18px', textAlign: 'center', fontWeight: 'bold' }}>{survey.pesquisa_itens?.length || 0}</td>
                           <td style={{ padding: '12px 18px', textAlign: 'center' }}>
-                            <span className="badge badge-gerente" style={{ fontSize: '0.65rem', padding: '2px 6px', backgroundColor: 'rgba(16, 185, 129, 0.15)', color: 'var(--success)' }}>
+                            <span className="badge badge-propria">
                               Concluída
                             </span>
                           </td>
@@ -1665,7 +1780,7 @@ const AdminDashboardScreen: React.FC = () => {
           <div className="card">
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
               <h3 style={{ fontSize: '1.1rem' }}>{profile?.regra === 'Gerente' ? `Vendedores de ${profile.canal || 'seu canal'}` : 'Usuários Cadastrados'}</h3>
-              <button onClick={loadUsers} style={{ background: 'none', border: 'none', color: 'var(--primary)', cursor: 'pointer' }}>
+              <button onClick={loadUsers} className="icon-action" aria-label="Atualizar">
                 <RefreshCw size={16} />
               </button>
             </div>
@@ -1677,10 +1792,10 @@ const AdminDashboardScreen: React.FC = () => {
                 placeholder="Pesquisar usuários..." 
                 value={searchQuery}
                 onChange={e => setSearchQuery(e.target.value)}
-                style={{ paddingLeft: '36px', height: '40px' }}
+                style={{ paddingLeft: '36px', height: '44px' }}
               />
             </div>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', maxHeight: '300px', overflowY: 'auto' }}>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', maxHeight: 'min(62vh, 620px)', overflowY: 'auto' }}>
               {usersQuery.isPending ? (
                 <SkeletonList rows={4} />
               ) : filteredUsers.length === 0 ? (
@@ -1719,9 +1834,8 @@ const AdminDashboardScreen: React.FC = () => {
                             style={{ 
                               fontSize: '0.65rem', 
                               padding: '2px 6px',
-                              backgroundColor: 'rgba(16, 185, 129, 0.12)',
-                              color: 'var(--primary)',
-                              border: '1px solid rgba(16, 185, 129, 0.2)'
+                              backgroundColor: 'var(--primary-light)',
+                              color: 'var(--primary)'
                             }}
                           >
                             {canal}
@@ -1731,14 +1845,14 @@ const AdminDashboardScreen: React.FC = () => {
                           <>
                         <button 
                           onClick={() => startEditing('usuarios', u)} 
-                          style={{ background: 'none', border: 'none', color: 'var(--primary)', cursor: 'pointer', display: 'flex', alignItems: 'center', padding: '4px' }}
+                          className="icon-action"
                           title="Editar"
                         >
                           <Edit2 size={16} />
                         </button>
                         <button 
                           onClick={() => handleDeleteItem('usuarios', u.id, u.nome)} 
-                          style={{ background: 'none', border: 'none', color: 'var(--danger)', cursor: 'pointer', display: 'flex', alignItems: 'center', padding: '4px' }}
+                          className="icon-action is-danger"
                           title="Excluir"
                         >
                           <Trash2 size={16} />
@@ -1887,7 +2001,7 @@ const AdminDashboardScreen: React.FC = () => {
           <div className="card">
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
               <h3 style={{ fontSize: '1.1rem' }}>Clientes Cadastrados</h3>
-              <button onClick={() => loadClientes()} style={{ background: 'none', border: 'none', color: 'var(--primary)', cursor: 'pointer' }}>
+              <button onClick={() => loadClientes()} className="icon-action" aria-label="Atualizar">
                 <RefreshCw size={16} />
               </button>
             </div>
@@ -1899,10 +2013,10 @@ const AdminDashboardScreen: React.FC = () => {
                 placeholder="Pesquisar por nome ou código..." 
                 value={searchQuery}
                 onChange={e => setSearchQuery(e.target.value)}
-                style={{ paddingLeft: '36px', height: '40px' }}
+                style={{ paddingLeft: '36px', height: '44px' }}
               />
             </div>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', maxHeight: '300px', overflowY: 'auto' }}>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', maxHeight: 'min(62vh, 620px)', overflowY: 'auto' }}>
               {clientesQuery.isPending ? (
                 <SkeletonList rows={4} />
               ) : filteredClientes.length === 0 ? (
@@ -1922,13 +2036,13 @@ const AdminDashboardScreen: React.FC = () => {
                       </div>
                     </div>
                     <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }} onClick={e => e.stopPropagation()}>
-                      <span className={`badge ${c.ativo ? 'badge-gerente' : 'badge-concorrente'}`}>
+                      <span className={`badge ${c.ativo ? 'badge-propria' : 'badge-concorrente'}`}>
                         {c.ativo ? 'Ativo' : 'Inativo'}
                       </span>
                       {profile?.regra === 'Administrador' && (
                         <button 
                           onClick={() => handleDeleteItem('clientes', c.id, c.nome_cliente)} 
-                          style={{ background: 'none', border: 'none', color: 'var(--danger)', cursor: 'pointer', display: 'flex', alignItems: 'center', padding: '4px' }}
+                          className="icon-action is-danger"
                           title="Excluir"
                         >
                           <Trash2 size={16} />
@@ -1968,7 +2082,7 @@ const AdminDashboardScreen: React.FC = () => {
           <div className="card">
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
               <h3 style={{ fontSize: '1.1rem' }}>Famílias Cadastradas</h3>
-              <button onClick={loadFamilias} style={{ background: 'none', border: 'none', color: 'var(--primary)', cursor: 'pointer' }}>
+              <button onClick={loadFamilias} className="icon-action" aria-label="Atualizar">
                 <RefreshCw size={16} />
               </button>
             </div>
@@ -1980,10 +2094,10 @@ const AdminDashboardScreen: React.FC = () => {
                 placeholder="Pesquisar famílias..." 
                 value={searchQuery}
                 onChange={e => setSearchQuery(e.target.value)}
-                style={{ paddingLeft: '36px', height: '40px' }}
+                style={{ paddingLeft: '36px', height: '44px' }}
               />
             </div>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', maxHeight: '300px', overflowY: 'auto' }}>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', maxHeight: 'min(62vh, 620px)', overflowY: 'auto' }}>
               {familiasQuery.isPending ? (
                 <SkeletonList rows={4} />
               ) : filteredFamilias.length === 0 ? (
@@ -1995,14 +2109,14 @@ const AdminDashboardScreen: React.FC = () => {
                     <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                       <button 
                         onClick={() => startEditing('familias', f)} 
-                        style={{ background: 'none', border: 'none', color: 'var(--primary)', cursor: 'pointer', display: 'flex', alignItems: 'center', padding: '4px' }}
+                        className="icon-action"
                         title="Editar"
                       >
                         <Edit2 size={16} />
                       </button>
                       <button 
                         onClick={() => handleDeleteItem('familias', f.id, f.nome)} 
-                        style={{ background: 'none', border: 'none', color: 'var(--danger)', cursor: 'pointer', display: 'flex', alignItems: 'center', padding: '4px' }}
+                        className="icon-action is-danger"
                         title="Excluir"
                       >
                         <Trash2 size={16} />
@@ -2053,7 +2167,7 @@ const AdminDashboardScreen: React.FC = () => {
           <div className="card">
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
               <h3 style={{ fontSize: '1.1rem' }}>Marcas Cadastradas</h3>
-              <button onClick={loadMarcas} style={{ background: 'none', border: 'none', color: 'var(--primary)', cursor: 'pointer' }}>
+              <button onClick={loadMarcas} className="icon-action" aria-label="Atualizar">
                 <RefreshCw size={16} />
               </button>
             </div>
@@ -2065,10 +2179,10 @@ const AdminDashboardScreen: React.FC = () => {
                 placeholder="Pesquisar marcas..." 
                 value={searchQuery}
                 onChange={e => setSearchQuery(e.target.value)}
-                style={{ paddingLeft: '36px', height: '40px' }}
+                style={{ paddingLeft: '36px', height: '44px' }}
               />
             </div>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', maxHeight: '300px', overflowY: 'auto' }}>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', maxHeight: 'min(62vh, 620px)', overflowY: 'auto' }}>
               {marcasQuery.isPending ? (
                 <SkeletonList rows={4} />
               ) : filteredMarcas.length === 0 ? (
@@ -2083,14 +2197,14 @@ const AdminDashboardScreen: React.FC = () => {
                       </span>
                       <button 
                         onClick={() => startEditing('marcas', m)} 
-                        style={{ background: 'none', border: 'none', color: 'var(--primary)', cursor: 'pointer', display: 'flex', alignItems: 'center', padding: '4px' }}
+                        className="icon-action"
                         title="Editar"
                       >
                         <Edit2 size={16} />
                       </button>
                       <button 
                         onClick={() => handleDeleteItem('marcas', m.id, m.nome)} 
-                        style={{ background: 'none', border: 'none', color: 'var(--danger)', cursor: 'pointer', display: 'flex', alignItems: 'center', padding: '4px' }}
+                        className="icon-action is-danger"
                         title="Excluir"
                       >
                         <Trash2 size={16} />
@@ -2171,7 +2285,7 @@ const AdminDashboardScreen: React.FC = () => {
           <div className="card">
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
               <h3 style={{ fontSize: '1.1rem' }}>Produtos Cadastrados</h3>
-              <button onClick={loadProdutos} style={{ background: 'none', border: 'none', color: 'var(--primary)', cursor: 'pointer' }}>
+              <button onClick={loadProdutos} className="icon-action" aria-label="Atualizar">
                 <RefreshCw size={16} />
               </button>
             </div>
@@ -2183,10 +2297,10 @@ const AdminDashboardScreen: React.FC = () => {
                 placeholder="Pesquisar por produto, família ou marca..." 
                 value={searchQuery}
                 onChange={e => setSearchQuery(e.target.value)}
-                style={{ paddingLeft: '36px', height: '40px' }}
+                style={{ paddingLeft: '36px', height: '44px' }}
               />
             </div>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', maxHeight: '300px', overflowY: 'auto' }}>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', maxHeight: 'min(62vh, 620px)', overflowY: 'auto' }}>
               {produtosQuery.isPending ? (
                 <SkeletonList rows={4} />
               ) : filteredProdutos.length === 0 ? (
@@ -2206,14 +2320,14 @@ const AdminDashboardScreen: React.FC = () => {
                       </span>
                       <button 
                         onClick={() => startEditing('produtos', p)} 
-                        style={{ background: 'none', border: 'none', color: 'var(--primary)', cursor: 'pointer', display: 'flex', alignItems: 'center', padding: '4px' }}
+                        className="icon-action"
                         title="Editar"
                       >
                         <Edit2 size={16} />
                       </button>
                       <button 
                         onClick={() => handleDeleteItem('produtos', p.id, p.nome)} 
-                        style={{ background: 'none', border: 'none', color: 'var(--danger)', cursor: 'pointer', display: 'flex', alignItems: 'center', padding: '4px' }}
+                        className="icon-action is-danger"
                         title="Excluir"
                       >
                         <Trash2 size={16} />
@@ -2238,13 +2352,12 @@ const AdminDashboardScreen: React.FC = () => {
           left: 0,
           right: 0,
           bottom: 0,
-          backgroundColor: 'rgba(0, 0, 0, 0.75)',
+          backgroundColor: 'var(--scrim)',
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'center',
           zIndex: 1000,
-          padding: '16px',
-          backdropFilter: 'blur(4px)'
+          padding: '16px'
         }}>
           <div className="card animate-fade" style={{ width: '100%', maxWidth: '400px', margin: 0, maxHeight: '90vh', overflowY: 'auto', border: '1px solid var(--primary)', textAlign: 'left' }}>
             <h3 style={{ fontSize: '1.2rem', marginBottom: '16px', borderBottom: '1px solid var(--border-color)', paddingBottom: '10px' }}>
@@ -2440,13 +2553,12 @@ const AdminDashboardScreen: React.FC = () => {
           left: 0,
           right: 0,
           bottom: 0,
-          backgroundColor: 'rgba(0, 0, 0, 0.8)',
+          backgroundColor: 'var(--scrim)',
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'center',
           zIndex: 1100,
-          padding: '16px',
-          backdropFilter: 'blur(6px)'
+          padding: '16px'
         }}>
           <div className="card animate-fade" style={{ width: '100%', maxWidth: '720px', margin: 0, maxHeight: '90vh', overflowY: 'auto', border: '1px solid var(--primary)', textAlign: 'left' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px', borderBottom: '1px solid var(--border-color)', paddingBottom: '10px' }}>
@@ -2586,13 +2698,12 @@ const AdminDashboardScreen: React.FC = () => {
           left: 0,
           right: 0,
           bottom: 0,
-          backgroundColor: 'rgba(0, 0, 0, 0.8)',
+          backgroundColor: 'var(--scrim)',
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'center',
           zIndex: 1000,
-          padding: '16px',
-          backdropFilter: 'blur(6px)'
+          padding: '16px'
         }}>
           <div className="card animate-fade" style={{ width: '100%', maxWidth: '720px', margin: 0, maxHeight: '90vh', overflowY: 'auto', border: '1px solid var(--primary)', textAlign: 'left' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px', borderBottom: '1px solid var(--border-color)', paddingBottom: '10px' }}>
@@ -2750,7 +2861,7 @@ const AdminDashboardScreen: React.FC = () => {
                 ) : clientHistory.length === 0 ? (
                   <p className="text-muted text-sm text-center py-4">Nenhuma pesquisa realizada para este cliente.</p>
                 ) : (
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', maxHeight: '300px', overflowY: 'auto', paddingRight: '4px' }}>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', maxHeight: 'min(62vh, 620px)', overflowY: 'auto', paddingRight: '4px' }}>
                     {clientHistory.map(survey => (
                       <div
                         key={survey.id}
@@ -2795,7 +2906,7 @@ const AdminDashboardScreen: React.FC = () => {
                     className="input-field"
                     value={selectedClientProductId}
                     onChange={e => setSelectedClientProductId(e.target.value)}
-                    style={{ height: '40px', padding: '6px 10px', fontSize: '0.9rem' }}
+                    style={{ height: '44px', padding: '6px 12px', fontSize: '0.9rem' }}
                   >
                     <option value="">Selecionar produto...</option>
                     {produtosList.map(p => (
@@ -2883,13 +2994,12 @@ const AdminDashboardScreen: React.FC = () => {
           left: 0,
           right: 0,
           bottom: 0,
-          backgroundColor: 'rgba(0, 0, 0, 0.8)',
+          backgroundColor: 'var(--scrim)',
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'center',
           zIndex: 1200,
-          padding: '16px',
-          backdropFilter: 'blur(6px)'
+          padding: '16px'
         }}>
           <div className="card animate-fade" style={{ width: '100%', maxWidth: '400px', margin: 0, border: '1px solid var(--primary)', textAlign: 'left' }}>
             <h3 style={{ fontSize: '1.2rem', marginBottom: '16px', color: 'var(--text-primary)' }}>
@@ -2928,7 +3038,7 @@ const AdminDashboardScreen: React.FC = () => {
                   backgroundColor: 'var(--danger-light)',
                   padding: '8px 10px',
                   borderRadius: 'var(--border-radius-sm)',
-                  border: '1px solid rgba(239, 68, 68, 0.1)'
+                  border: 'none'
                 }}>
                   {passwordError}
                 </div>
@@ -2941,7 +3051,7 @@ const AdminDashboardScreen: React.FC = () => {
                   backgroundColor: 'var(--success-light)',
                   padding: '8px 10px',
                   borderRadius: 'var(--border-radius-sm)',
-                  border: '1px solid rgba(16, 185, 129, 0.1)'
+                  border: 'none'
                 }}>
                   {passwordSuccess}
                 </div>

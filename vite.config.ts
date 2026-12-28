@@ -9,7 +9,7 @@ export default defineConfig({
     react(),
     VitePWA({
       registerType: 'autoUpdate',
-      includeAssets: ['favicon.svg', 'icons.svg', 'pwa-192.png', 'pwa-512.png', 'apple-touch-icon.png'],
+      includeAssets: ['favicon.svg', 'icons.svg', 'pwa-192.png', 'pwa-512.png', 'apple-touch-icon.png', 'img/logo-guaracamp.png'],
       devOptions: {
         enabled: true,
         type: 'module',
@@ -21,12 +21,23 @@ export default defineConfig({
         // react-*.js é o runtime do Motion, separado do painel. O vendedor não precisa baixar isso.
         globIgnores: ['**/xlsx-*.js', '**/AdminDashboard-*.js', '**/motionFeatures-*.js', '**/react-*.js'],
         importScripts: ['pending-sync.js'],
+        // Guarda as telas fora do pacote inicial (ex.: painel) no primeiro uso.
+        // Os nomes mudam a cada versão, então o arquivo guardado nunca fica desatualizado.
+        runtimeCaching: [
+          {
+            urlPattern: /\/assets\/.+\.js$/,
+            handler: 'CacheFirst',
+            options: { cacheName: 'telas', expiration: { maxEntries: 16 } },
+          },
+        ],
+        // O APK é baixado direto do servidor, não pode virar a página do app.
+        navigateFallbackDenylist: [/^\/download\//],
       },
       manifest: {
         name: 'Guaracamp Pesquisa de Mercado',
         short_name: 'Guaracamp Pesquisa',
         description: 'Plataforma de Pesquisa de Mercado para equipes de vendas externas',
-        theme_color: '#0b0f19',
+        theme_color: '#2b8020',
         background_color: '#ffffff',
         display: 'standalone',
         orientation: 'portrait',

@@ -54,11 +54,10 @@ export function useOverlayBack(open: boolean, onClose: () => void) {
     return () => {
       window.removeEventListener('popstate', onPop);
       if (!closedByHistory && history.state?.[OVERLAY_KEY]) {
+        // O voltar é assíncrono: só libera depois que ele acontecer de fato.
         suppressOverlayPop = true;
+        window.addEventListener('popstate', () => { suppressOverlayPop = false; }, { once: true });
         history.back();
-        window.setTimeout(() => {
-          suppressOverlayPop = false;
-        }, 0);
       }
     };
   }, [open]);

@@ -29,3 +29,9 @@ bundle-stats.html
 .env
 .env.*
 
+# APK gerado para instalar no celular
+apk/
+*.apk
+!public/download/Guaracamp-Pesquisa.apk
+android/keystore/
+
