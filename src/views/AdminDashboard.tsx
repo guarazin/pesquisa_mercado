@@ -10,17 +10,23 @@ import { SkeletonList } from '../components/SkeletonList';
 import { ThemeToggle } from '../components/ThemeToggle';
 import { AccountMenu } from '../components/AccountMenu';
 import { DownloadApkButton } from '../components/DownloadApkButton';
+import { Configuracoes } from '../components/Configuracoes';
+import { DiaVisitaCampo } from '../components/DiaVisitaCampo';
+import { Mensagens } from '../components/Mensagens';
+import { normalizarDiaVisita } from '../services/agenda';
+import { useMensagens } from '../services/mensagens';
 import { useOverlayBack, withViewTransition } from '../services/nativeUi';
 import { readScreen, writeScreen } from '../services/screenMemory';
 import { 
   Users, Building, FolderKanban, Tag, ShoppingBag, 
   Plus, LogOut, Search, RefreshCw, FileSpreadsheet, Edit2, Trash2,
-  MapPin, ChevronLeft, ChevronRight, ChevronDown, X, KeyRound, ClipboardList, SlidersHorizontal
+  MapPin, ChevronLeft, ChevronRight, ChevronDown, X, KeyRound, ClipboardList, SlidersHorizontal,
+  Mail, Settings
 } from 'lucide-react';
 
-type TabType = 'pesquisas' | 'usuarios' | 'clientes' | 'familias' | 'marcas' | 'produtos';
+type TabType = 'pesquisas' | 'usuarios' | 'clientes' | 'familias' | 'marcas' | 'produtos' | 'mensagens' | 'configuracoes';
 
-const ADMIN_TABS: TabType[] = ['pesquisas', 'usuarios', 'clientes', 'familias', 'marcas', 'produtos'];
+const ADMIN_TABS: TabType[] = ['pesquisas', 'usuarios', 'clientes', 'familias', 'marcas', 'produtos', 'mensagens', 'configuracoes'];
 
 type AdminDraft = {
   activeTab?: TabType;
@@ -37,6 +43,9 @@ type AdminDraft = {
   cliCanal?: string;
   cliSubcanal?: string;
   cliZona?: string;
+  cliDia?: string;
+  editDia?: string;
+  clientEditDia?: string;
   cliAtivo?: boolean;
   famNome?: string;
   marcaNome?: string;
@@ -121,6 +130,7 @@ const adminQueryClient = new QueryClient({
 const AdminDashboardScreen: React.FC = () => {
   const { profile, signOut } = useAuth();
   const queryClient = useQueryClient();
+  const caixa = useMensagens(profile?.id);
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [draft] = useState(() => readScreen<AdminDraft>('admin') ?? {});
   const [activeTab, setActiveTab] = useState<TabType>(asTab(draft.activeTab));
@@ -149,6 +159,7 @@ const AdminDashboardScreen: React.FC = () => {
   const [cliCanal, setCliCanal] = useState(asText(draft.cliCanal));
   const [cliSubcanal, setCliSubcanal] = useState(asText(draft.cliSubcanal));
   const [cliZona, setCliZona] = useState(asText(draft.cliZona));
+  const [cliDia, setCliDia] = useState(asText(draft.cliDia));
   const [cliAtivo, setCliAtivo] = useState(draft.cliAtivo !== false);
   const [importingExcel, setImportingExcel] = useState(false);
 
@@ -176,6 +187,7 @@ const AdminDashboardScreen: React.FC = () => {
   const [editField3, setEditField3] = useState(asText(draft.editField3));
   const [editField4, setEditField4] = useState(asText(draft.editField4));
   const [editField5, setEditField5] = useState(asText(draft.editField5));
+  const [editDia, setEditDia] = useState(asText(draft.editDia));
   const [editCheck, setEditCheck] = useState(Boolean(draft.editCheck));
   const [editUserCanal, setEditUserCanal] = useState(asText(draft.editUserCanal));
   const [userCarteiras, setUserCarteiras] = useState<string[]>(
@@ -206,6 +218,7 @@ const AdminDashboardScreen: React.FC = () => {
   const [clientEditCanal, setClientEditCanal] = useState(asText(draft.clientEditCanal));
   const [clientEditSubcanal, setClientEditSubcanal] = useState(asText(draft.clientEditSubcanal));
   const [clientEditZona, setClientEditZona] = useState(asText(draft.clientEditZona));
+  const [clientEditDia, setClientEditDia] = useState(asText(draft.clientEditDia));
   const [clientEditAtivo, setClientEditAtivo] = useState(draft.clientEditAtivo !== false);
 
   // Pesquisas tab lists & pagination states
@@ -259,6 +272,9 @@ const AdminDashboardScreen: React.FC = () => {
       cliCanal,
       cliSubcanal,
       cliZona,
+      cliDia,
+      editDia,
+      clientEditDia,
       cliAtivo,
       famNome,
       marcaNome,
@@ -299,7 +315,7 @@ const AdminDashboardScreen: React.FC = () => {
     });
   }, [
     activeTab, searchQuery, clientSearch, userNome, userUsername, userRegra, userCanal, userGerenteId, userCarteiras,
-    cliCodigo, cliNome, cliCanal, cliSubcanal, cliZona, cliAtivo, famNome, marcaNome, marcaConcorrente,
+    cliCodigo, cliNome, cliCanal, cliSubcanal, cliZona, cliDia, editDia, clientEditDia, cliAtivo, famNome, marcaNome, marcaConcorrente,
     prodNome, prodFamiliaId, prodMarcaId, prodAtivo, editingItem, editName, editField2, editField3, editField4, editField5,
     editCheck, editUserCanal, editUserCarteiras, editUserGerenteId, selectedClientDetails, clientSubTab,
     clientEditNome, clientEditCodigo, clientEditCanal, clientEditSubcanal, clientEditZona, clientEditAtivo,
@@ -462,6 +478,7 @@ const AdminDashboardScreen: React.FC = () => {
     setClientEditCanal(client.canal || '');
     setClientEditSubcanal(client.subcanal || '');
     setClientEditZona(client.zona || '');
+    setClientEditDia(client.dia_visita || '');
     setClientEditAtivo(client.ativo ?? true);
     loadClientHistory(client.id);
   };
@@ -487,6 +504,7 @@ const AdminDashboardScreen: React.FC = () => {
           canal,
           subcanal: clientEditSubcanal.trim(),
           zona: normalizeCarteira(clientEditZona),
+          dia_visita: normalizarDiaVisita(clientEditDia) || null,
           ativo: clientEditAtivo,
           editado_por: updatedUser,
           editado_em: now
@@ -504,6 +522,7 @@ const AdminDashboardScreen: React.FC = () => {
         canal: clientEditCanal.trim(),
         subcanal: clientEditSubcanal.trim(),
         zona: normalizeCarteira(clientEditZona),
+        dia_visita: normalizarDiaVisita(clientEditDia) || null,
         ativo: clientEditAtivo,
         editado_por: updatedUser,
         editado_em: now
@@ -669,6 +688,7 @@ const AdminDashboardScreen: React.FC = () => {
         canal,
         subcanal: cliSubcanal.trim(),
         zona: normalizeCarteira(cliZona),
+        dia_visita: normalizarDiaVisita(cliDia) || null,
         ativo: cliAtivo,
         criado_por: profile?.nome || 'Sistema'
       });
@@ -681,6 +701,7 @@ const AdminDashboardScreen: React.FC = () => {
       setCliCanal('');
       setCliSubcanal('');
       setCliZona('');
+      setCliDia('');
       setCliAtivo(true);
       loadClientes();
       loadZonas();
@@ -738,6 +759,7 @@ const AdminDashboardScreen: React.FC = () => {
           const headerCanal = columnIndex('canal');
           const headerSubcanal = columnIndex('subcanal');
           const headerZona = columnIndex('zona', 'carteira');
+          const headerDia = columnIndex('diadevisita', 'diavisita', 'diadavisita', 'dia');
           const hasHeader = headerCodigo >= 0 && headerNome >= 0 && headerZona >= 0;
           const codigoIdx = hasHeader ? headerCodigo : 0;
           const nomeIdx = hasHeader ? headerNome : 1;
@@ -748,6 +770,7 @@ const AdminDashboardScreen: React.FC = () => {
 
           const batchData: any[] = [];
           let skipped = 0;
+          let diasInvalidos = 0;
           for (let i = startRow; i < rows.length; i++) {
             const row = rows[i];
             if (!row || row.length === 0) continue;
@@ -762,13 +785,18 @@ const AdminDashboardScreen: React.FC = () => {
               continue;
             }
 
+            const diaPlanilha = hasHeader ? readCell(headerDia) : '';
+            const dia_visita = normalizarDiaVisita(diaPlanilha);
+            if (diaPlanilha && !dia_visita) diasInvalidos += 1;
+
             batchData.push({
               codigo_cliente: codigo,
               nome_cliente,
               canal: readCell(canalIdx) || 'Varejo',
               subcanal: readCell(subcanalIdx) || 'Outros',
               zona,
-              ativo: true
+              ativo: true,
+              ...(dia_visita ? { dia_visita } : {})
             });
           }
 
@@ -787,15 +815,23 @@ const AdminDashboardScreen: React.FC = () => {
           }
           const finalBatch = Array.from(uniqueBatchMap.values());
 
-          // Batch upsert to prevent unique key conflict and allow updating
-          const { error } = await supabase
-            .from('clientes')
-            .upsert(finalBatch, { onConflict: 'codigo_cliente,canal' });
-
-          if (error) throw error;
+          // Linhas sem dia de visita vão à parte: assim o dia já salvo no cliente não é apagado.
+          const comDia = finalBatch.filter((item) => item.dia_visita);
+          const semDia = finalBatch.filter((item) => !item.dia_visita);
+          for (const grupo of [comDia, semDia]) {
+            if (grupo.length === 0) continue;
+            const { error } = await supabase
+              .from('clientes')
+              .upsert(grupo, { onConflict: 'codigo_cliente,canal' });
+            if (error) throw error;
+          }
 
           const skippedNote = skipped > 0 ? ` ${skipped} linhas foram ignoradas por falta de código, nome ou zona.` : '';
-          triggerNotification('success', `Importação concluída! ${finalBatch.length} clientes adicionados/atualizados.${skippedNote}`);
+          const diaNote = ` ${comDia.length} com dia de visita.`;
+          triggerNotification('success', `Importação concluída! ${finalBatch.length} clientes adicionados/atualizados.${diaNote}${skippedNote}`);
+          if (diasInvalidos > 0) {
+            toast.warning(`${diasInvalidos} clientes com dia de visita não reconhecido. Use o formato SEG1 ou SEG2.`, { duration: 10000 });
+          }
           loadClientes();
           loadZonas();
         } catch (err: any) {
@@ -834,6 +870,7 @@ const AdminDashboardScreen: React.FC = () => {
       setEditField3(item.canal);
       setEditField4(item.subcanal);
       setEditField5(item.zona || '');
+      setEditDia(item.dia_visita || '');
       setEditCheck(item.ativo);
     } else if (type === 'familias') {
       setEditName(item.nome);
@@ -906,6 +943,7 @@ const AdminDashboardScreen: React.FC = () => {
             canal,
             subcanal: editField4.trim(),
             zona: normalizeCarteira(editField5 || ''),
+            dia_visita: normalizarDiaVisita(editDia) || null,
             ativo: editCheck,
             editado_por: profile?.nome || 'Sistema',
             editado_em: new Date().toISOString()
@@ -1386,6 +1424,8 @@ const AdminDashboardScreen: React.FC = () => {
     { id: 'familias', label: 'Famílias', icon: <FolderKanban size={20} />, visible: profile?.regra !== 'Gerente' },
     { id: 'marcas', label: 'Marcas', icon: <Tag size={20} />, visible: profile?.regra !== 'Gerente' },
     { id: 'produtos', label: 'Produtos', icon: <ShoppingBag size={20} />, visible: profile?.regra !== 'Gerente' },
+    { id: 'mensagens', label: 'Mensagens', icon: <Mail size={20} />, visible: true },
+    { id: 'configuracoes', label: 'Configurações', icon: <Settings size={20} />, visible: profile?.regra === 'Administrador' },
   ].filter((tab) => tab.visible);
 
   const activeFilters = [filterVendedor, filterCliente, filterCanal, filterSubcanal, filterFamilia, filterMarca, filterProduto].filter(Boolean).length;
@@ -1423,6 +1463,9 @@ const AdminDashboardScreen: React.FC = () => {
             >
               {tab.icon}
               <span>{tab.label}</span>
+              {tab.id === 'mensagens' && caixa.naoLidas.length > 0 && (
+                <b className="tab-count" aria-label={`${caixa.naoLidas.length} não lidas`}>{caixa.naoLidas.length}</b>
+              )}
             </button>
           ))}
         </nav>
@@ -1447,6 +1490,10 @@ const AdminDashboardScreen: React.FC = () => {
         </header>
 
         <div className="admin-content">
+
+          {activeTab === 'mensagens' && profile && <Mensagens usuarioId={profile.id} caixa={caixa} />}
+
+          {activeTab === 'configuracoes' && profile?.regra === 'Administrador' && <Configuracoes nome={profile.nome} />}
 
           {activeTab === 'pesquisas' && (
             <div className="animate-fade">
@@ -1997,6 +2044,7 @@ const AdminDashboardScreen: React.FC = () => {
                       onChange={e => setCliZona(e.target.value)}
                     />
                   </div>
+                  <DiaVisitaCampo value={cliDia} onChange={setCliDia} />
                   <div style={{ display: 'flex', alignItems: 'center', gap: '8px', margin: '4px 0' }}>
                     <input 
                       type="checkbox" 
@@ -2025,7 +2073,8 @@ const AdminDashboardScreen: React.FC = () => {
                   <code style={{ fontSize: '0.8rem', padding: '2px 4px', marginRight: '4px' }}>Nome</code> 
                   <code style={{ fontSize: '0.8rem', padding: '2px 4px', marginRight: '4px' }}>Canal</code> 
                   <code style={{ fontSize: '0.8rem', padding: '2px 4px', marginRight: '4px' }}>Subcanal</code>
-                  <code style={{ fontSize: '0.8rem', padding: '2px 4px' }}>Zona</code>.
+                  <code style={{ fontSize: '0.8rem', padding: '2px 4px', marginRight: '4px' }}>Zona</code>
+                  <code style={{ fontSize: '0.8rem', padding: '2px 4px' }}>Dia de visita</code> (ex.: SEG1, SEG2).
                 </p>
 
                 <div style={{ position: 'relative' }}>
@@ -2098,7 +2147,7 @@ const AdminDashboardScreen: React.FC = () => {
                     <div>
                       <div className="font-semibold text-sm">{c.nome_cliente}</div>
                       <div className="text-xs text-secondary">
-                        Cód: {c.codigo_cliente} | {c.canal} ({c.subcanal}){c.zona ? ` | Zona: ${c.zona}` : ''}
+                        Cód: {c.codigo_cliente} | {c.canal} ({c.subcanal}){c.zona ? ` | Zona: ${c.zona}` : ''}{c.dia_visita ? ` | ${c.dia_visita}` : ''}
                       </div>
                     </div>
                     <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }} onClick={e => e.stopPropagation()}>
@@ -2531,6 +2580,7 @@ const AdminDashboardScreen: React.FC = () => {
                     <label className="form-label">Zona (carteira)</label>
                     <input type="text" className="input-field" value={editField5} onChange={e => setEditField5(e.target.value)} required />
                   </div>
+                  <DiaVisitaCampo value={editDia} onChange={setEditDia} />
                   <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                     <input type="checkbox" id="editCheck" checked={editCheck} onChange={e => setEditCheck(e.target.checked)} style={{ width: '18px', height: '18px', accentColor: 'var(--primary)' }} />
                     <label htmlFor="editCheck" className="form-label" style={{ marginBottom: 0 }}>Cliente Ativo</label>
@@ -2888,6 +2938,7 @@ const AdminDashboardScreen: React.FC = () => {
                     />
                   </div>
                 </div>
+                <DiaVisitaCampo value={clientEditDia} onChange={setClientEditDia} disabled={profile?.regra !== 'Administrador'} />
                 <div style={{ display: 'flex', alignItems: 'center', gap: '8px', margin: '4px 0' }}>
                   <input 
                     type="checkbox" 

@@ -29,7 +29,7 @@ export async function fetchPanelClientes(scope: PanelScope, searchVal?: string):
 
   let query = supabase
     .from('clientes')
-    .select('id, codigo_cliente, nome_cliente, canal, subcanal, zona, ativo, criado_por, criado_em');
+    .select('id, codigo_cliente, nome_cliente, canal, subcanal, zona, dia_visita, ativo, criado_por, criado_em, editado_por, editado_em');
 
   if (scope.regra === 'Gerente' && scope.canal) {
     const alternativas = Array.from(new Set(canaisDoPerfil(scope.canal).flatMap((canal) => [canal, ...getMatchingSubcanais(canal)])));

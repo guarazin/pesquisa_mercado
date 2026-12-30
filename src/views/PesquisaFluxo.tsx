@@ -1,28 +1,32 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { lazy, Suspense, useState, useEffect, useMemo, useRef } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { toast } from 'sonner';
 import { useAuth } from '../context/AuthContext';
 import { supabase, uniqueCarteiras, zonaPermitida } from '../services/supabase';
-import { enqueuePendingSurvey, getCatalog, listPendingSurveys, queryPendingSurveys, replacePendingSurveys, saveCatalog } from '../services/offlineDb';
+import { enqueuePendingSurvey, getCatalog, listPendingSurveys, queryCatalog, queryPendingSurveys, replacePendingSurveys, saveCatalog } from '../services/offlineDb';
 import { requestPendingSync } from '../services/pendingSync';
 import { useOverlayBack, withViewTransition } from '../services/nativeUi';
 import { readScreen, writeScreen } from '../services/screenMemory';
 import { SkeletonList } from '../components/SkeletonList';
 import { AccountMenu } from '../components/AccountMenu';
-import { 
-  Search, ShieldAlert, Trash2, 
+import { InicioVendedor, type TelaInicio } from '../components/InicioVendedor';
+import { ClientesLista } from '../components/ClientesLista';
+import { TelaTopo } from '../components/TelaTopo';
+import { AvisoAdm } from '../components/AvisoAdm';
+import { buscarSemana, diaDaAgenda, limitesDoMes, mesDe, nomeDoDia, nomeDoMes, useHoje, visitaNoDia, type ConfigSemana } from '../services/agenda';
+import { atualizarVisitasDoMes, buscarCarteira, registrarCarteiraDoMes, type ClienteCarteira, type VisitaMes } from '../services/carteira';
+import { useMensagens } from '../services/mensagens';
+import {
+  Trash2,
   MapPin, CheckCircle2, RefreshCw, ShoppingCart, ClipboardPlus, CloudUpload, History
 } from 'lucide-react';
 
-interface Cliente {
-  id: string;
-  codigo_cliente: string;
-  nome_cliente: string;
-  canal: string;
-  subcanal: string;
-  zona?: string | null;
-  ativo: boolean;
-}
+const Mensagens = lazy(() => import('../components/Mensagens').then((mod) => ({ default: mod.Mensagens })));
+const ResumoMes = lazy(() => import('../components/ResumoMes').then((mod) => ({ default: mod.ResumoMes })));
+
+const TELAS_INICIO: TelaInicio[] = ['dia', 'carteira', 'mensagens', 'resumo'];
+
+type Cliente = ClienteCarteira;
 
 interface ColetaItem {
   produtoId: string;
@@ -41,7 +45,7 @@ type SellerDraft = {
   phase?: 'buscar_cliente' | 'pesquisando' | 'sucesso';
   surveyStep?: 1 | 2 | 3;
   activeSubTab?: 'nova' | 'historico' | 'pendentes';
-  searchCodigo?: string;
+  telaInicio?: TelaInicio | null;
   clientFound?: Cliente | null;
   selectedFamilia?: any;
   selectedMarca?: any;
@@ -77,16 +81,7 @@ export const PesquisaFluxo: React.FC = () => {
     draft.surveyStep === 2 || draft.surveyStep === 3 ? draft.surveyStep : 1
   );
 
-  // Search client state
-  const [searchCodigo, setSearchCodigo] = useState(draftText(draft.searchCodigo));
   const [clientFound, setClientFound] = useState<Cliente | null>(restoredClient);
-  const [matchingClients, setMatchingClients] = useState<Cliente[]>([]);
-  const [suggestions, setSuggestions] = useState<Cliente[]>([]);
-  const [searchError, setSearchError] = useState<string | null>(null);
-  const [isSearching, setIsSearching] = useState(false);
-  const [searchFocused, setSearchFocused] = useState(false);
-  const searchDockRef = useRef<HTMLDivElement>(null);
-  const searchBlurTimer = useRef<number | null>(null);
 
   // Tab control
   const [activeSubTab, setActiveSubTab] = useState<'nova' | 'historico' | 'pendentes'>(
@@ -96,7 +91,8 @@ export const PesquisaFluxo: React.FC = () => {
   const screenClass = motionDir === 'back' ? 'screen-back' : 'screen-forward';
 
   // Offline & Pending State
-  const pendingList = useLiveQuery(() => queryPendingSurveys(), [], []) ?? [];
+  const pendingSalvas = useLiveQuery(() => queryPendingSurveys(), []);
+  const pendingList = useMemo(() => pendingSalvas ?? [], [pendingSalvas]);
   const pendingCount = pendingList.length;
   const [offlineSuccess, setOfflineSuccess] = useState(Boolean(draft.offlineSuccess));
   const [isSyncing, setIsSyncing] = useState(false);
@@ -118,8 +114,120 @@ export const PesquisaFluxo: React.FC = () => {
   const [loadingHistory, setLoadingHistory] = useState(false);
   const [selectedSurveyDetails, setSelectedSurveyDetails] = useState<any | null>(null);
 
+  // Tela inicial: resumo, cards e o que abre a partir deles
+  const [telaInicio, setTelaInicio] = useState<TelaInicio | null>(
+    draft.telaInicio && TELAS_INICIO.includes(draft.telaInicio) ? draft.telaInicio : null
+  );
+  const [responderId, setResponderId] = useState<string | null>(null);
+  const [avisosAdiados, setAvisosAdiados] = useState<string[]>([]);
+  const [avisosDaAbertura, setAvisosDaAbertura] = useState<string[] | null>(null);
+  const caixa = useMensagens(profile?.id);
+  const hoje = useHoje();
+  const mesAtual = mesDe(hoje);
+  const clientesSalvos = useLiveQuery(() => queryCatalog<Cliente>('clientes'), []);
+  const visitasSalvas = useLiveQuery(() => queryCatalog<VisitaMes>('visitasMes'), []);
+  const semanaSalva = useLiveQuery(() => queryCatalog<ConfigSemana>('semana'), []);
+  const diaAgenda = diaDaAgenda(semanaSalva?.[0] ?? null, hoje);
+
+  const carteira = useMemo(
+    () => (clientesSalvos ?? []).filter((c) => c.ativo && zonaPermitida(c.zona, profile?.carteiras)),
+    [clientesSalvos, profile?.carteiras]
+  );
+  const codigoDia = diaAgenda?.codigo ?? '';
+  const clientesDoDia = useMemo(
+    () => codigoDia ? carteira.filter((c) => visitaNoDia(c.dia_visita, codigoDia)) : [],
+    [carteira, codigoDia]
+  );
+  const pesquisadosNoMes = useMemo(() => {
+    const { inicio, fim } = limitesDoMes(mesAtual);
+    const visitas = [...(visitasSalvas ?? []), ...pendingList];
+    return new Set(
+      visitas
+        .filter((v) => v.usuario_id === profile?.id && Date.parse(v.data_hora) >= Date.parse(inicio) && Date.parse(v.data_hora) < Date.parse(fim))
+        .map((v) => v.cliente_id)
+    );
+  }, [visitasSalvas, pendingList, mesAtual, profile?.id]);
+  const contarFeitos = (lista: Cliente[]) => lista.filter((c) => pesquisadosNoMes.has(c.id)).length;
+
+  const naTelaInicial = phase === 'buscar_cliente' && activeSubTab === 'nova';
+  const abrirTelaInicio = (tela: TelaInicio) => {
+    withViewTransition(() => {
+      setMotionDir('forward');
+      setTelaInicio(tela);
+      setClientFound(null);
+    });
+    window.scrollTo({ top: 0 });
+  };
+  const fecharTelaInicio = () => {
+    withViewTransition(() => {
+      setMotionDir('back');
+      setTelaInicio(null);
+      setResponderId(null);
+    });
+    window.scrollTo({ top: 0 });
+  };
+  const escolherCliente = (cliente: Cliente) => {
+    withViewTransition(() => {
+      setMotionDir('forward');
+      setClientFound(cliente);
+    });
+    window.scrollTo({ top: 0 });
+  };
+  const soltarCliente = () => {
+    withViewTransition(() => {
+      setMotionDir('back');
+      setClientFound(null);
+    });
+  };
+
+  useOverlayBack(naTelaInicial && telaInicio !== null, fecharTelaInicio);
+  useOverlayBack(naTelaInicial && clientFound !== null, soltarCliente);
   useOverlayBack(showPasswordModal, () => setShowPasswordModal(false));
   useOverlayBack(Boolean(selectedSurveyDetails), () => setSelectedSurveyDetails(null));
+
+  // Conta as visitas do mês ao abrir, ao voltar para o início e quando a fila offline é enviada.
+  useEffect(() => {
+    if (!profile?.id || phase === 'pesquisando' || !navigator.onLine) return;
+    atualizarVisitasDoMes(profile.id, mesAtual).catch((err) => console.warn('Visitas do mês não atualizadas agora:', err));
+  }, [profile?.id, mesAtual, phase, pendingCount]);
+
+  useEffect(() => {
+    const conferir = () => {
+      if (document.visibilityState !== 'visible' || !navigator.onLine) return;
+      buscarSemana()
+        .then(({ config }) => saveCatalog('semana', config ? [config] : []))
+        .catch((err) => console.warn('Semana da agenda não atualizada agora:', err));
+    };
+    conferir();
+    document.addEventListener('visibilitychange', conferir);
+    window.addEventListener('online', conferir);
+    return () => {
+      document.removeEventListener('visibilitychange', conferir);
+      window.removeEventListener('online', conferir);
+    };
+  }, []);
+
+  // Mensagem do ADM abre sozinha. No meio de uma pesquisa, só as que já esperavam na abertura do app.
+  const avisosAdm = caixa.naoLidas.filter((item) => item.remetente_regra === 'Administrador').reverse();
+  useEffect(() => {
+    if (caixa.carregou && avisosDaAbertura === null) setAvisosDaAbertura(avisosAdm.map((item) => item.id));
+  }, [caixa.carregou, avisosDaAbertura, avisosAdm]);
+  const avisosParaAbrir = avisosAdm.filter((item) =>
+    !avisosAdiados.includes(item.id) && (phase !== 'pesquisando' || !avisosDaAbertura || avisosDaAbertura.includes(item.id))
+  );
+  const lendoMensagens = naTelaInicial && telaInicio === 'mensagens';
+  const avisoAberto = lendoMensagens || showPasswordModal ? undefined : avisosParaAbrir[0];
+  const responderAviso = (id: string) => {
+    caixa.marcarLida(id);
+    if (phase === 'pesquisando') {
+      toast.info('Termine esta pesquisa e responda em Mensagens, na tela inicial.');
+      return;
+    }
+    setResponderId(id);
+    setPhase('buscar_cliente');
+    setActiveSubTab('nova');
+    abrirTelaInicio('mensagens');
+  };
 
   const savePendingSurveyLocally = async (surveyData: any) => {
     try {
@@ -287,17 +395,15 @@ export const PesquisaFluxo: React.FC = () => {
 
       // 2. Fetch fresh online data and save to cache
       try {
-        const carteiras = uniqueCarteiras(profile?.carteiras || []);
-        let clientQuery = supabase.from('clientes').select('*').eq('ativo', true);
-        clientQuery = carteiras.length > 0
-          ? clientQuery.in('zona', carteiras)
-          : clientQuery.eq('zona', '__sem_carteira__');
-
-        const [fRes, mRes, pRes, cRes] = await Promise.all([
+        const clientesPromise = buscarCarteira(uniqueCarteiras(profile?.carteiras || [])).catch((err) => {
+          console.error('Error loading clients:', err);
+          return null;
+        });
+        const [fRes, mRes, pRes, clientes] = await Promise.all([
           supabase.from('familias').select('*').order('nome'),
           supabase.from('marcas').select('*').order('nome'),
           supabase.from('produtos').select('*').eq('ativo', true).order('nome'),
-          clientQuery.order('nome_cliente')
+          clientesPromise
         ]);
         
         if (!fRes.error && fRes.data) {
@@ -312,8 +418,9 @@ export const PesquisaFluxo: React.FC = () => {
           setProdutos(pRes.data);
           await saveCatalog('produtos', pRes.data);
         }
-        if (!cRes.error && cRes.data) {
-          await saveCatalog('clientes', cRes.data);
+        if (clientes) {
+          await saveCatalog('clientes', clientes);
+          if (profile) await registrarCarteiraDoMes(profile.id, mesDe(new Date()), clientes.length);
         }
       } catch (err) {
         console.error('Error loading fresh static data:', err);
@@ -356,116 +463,6 @@ export const PesquisaFluxo: React.FC = () => {
       clearInterval(interval);
     };
   }, [carteirasKey]);
-
-  // Suggestions search logic with cache fallback
-  useEffect(() => {
-    const searchVal = searchCodigo.trim();
-    if (searchVal.length < 2) {
-      setSuggestions([]);
-      return;
-    }
-    if (searchVal.includes('(') && searchVal.includes(')')) {
-      setSuggestions([]);
-      return;
-    }
-
-    const delayDebounceFn = setTimeout(async () => {
-      const searchLocalCache = async () => {
-        try {
-          const list = await getCatalog<Cliente>('clientes');
-          if (!list) return;
-          const lowerSearch = searchVal.toLowerCase();
-          const filtered = list.filter(c => 
-            c.ativo && 
-            zonaPermitida(c.zona, profile?.carteiras) &&
-            (c.nome_cliente.toLowerCase().includes(lowerSearch) || 
-             c.codigo_cliente.toLowerCase().includes(lowerSearch))
-          ).slice(0, 10);
-          setSuggestions(filtered);
-        } catch (e) {
-          console.error('Error filtering suggestions offline:', e);
-        }
-      };
-
-      if (!navigator.onLine) {
-        await searchLocalCache();
-        return;
-      }
-
-      try {
-        let query = supabase
-          .from('clientes')
-          .select('*')
-          .eq('ativo', true);
-
-        const carteiras = uniqueCarteiras(profile?.carteiras || []);
-        if (carteiras.length === 0) {
-          setSuggestions([]);
-          return;
-        }
-        query = query.in('zona', carteiras);
-
-        const { data, error } = await query
-          .or(`nome_cliente.ilike.%${searchVal}%,codigo_cliente.ilike.%${searchVal}%`)
-          .limit(10);
-
-        if (!error && data) {
-          setSuggestions(data as Cliente[]);
-        } else {
-          searchLocalCache();
-        }
-      } catch (err) {
-        console.error('Error fetching suggestions, using local cache:', err);
-        searchLocalCache();
-      }
-    }, 300);
-
-    return () => clearTimeout(delayDebounceFn);
-  }, [searchCodigo]);
-
-  const keyboardSearch = searchFocused && phase === 'buscar_cliente' && activeSubTab === 'nova';
-
-  useEffect(() => {
-    const root = document.documentElement;
-    const update = () => {
-      const vv = window.visualViewport;
-      const height = vv?.height ?? window.innerHeight;
-      const offsetTop = vv?.offsetTop ?? 0;
-      root.style.setProperty('--vv-height', `${height}px`);
-      root.style.setProperty('--vv-offset', `${offsetTop}px`);
-
-      const dock = searchDockRef.current;
-      if (!dock) return;
-      const bottom = dock.getBoundingClientRect().bottom;
-      const available = height - (bottom - offsetTop) - 12;
-      root.style.setProperty('--suggest-max', `${Math.max(96, Math.floor(available))}px`);
-    };
-
-    update();
-    const vv = window.visualViewport;
-    vv?.addEventListener('resize', update);
-    vv?.addEventListener('scroll', update);
-    window.addEventListener('resize', update);
-
-    let frame = 0;
-    if (keyboardSearch) {
-      frame = requestAnimationFrame(() => {
-        const dock = searchDockRef.current;
-        const card = dock?.closest('.client-search-dock');
-        const target = card instanceof HTMLElement ? card : dock;
-        const top = target?.getBoundingClientRect().top ?? 0;
-        if (top < 0 || top > 16) target?.scrollIntoView({ block: 'start', behavior: 'auto' });
-        update();
-      });
-    }
-
-    return () => {
-      cancelAnimationFrame(frame);
-      vv?.removeEventListener('resize', update);
-      vv?.removeEventListener('scroll', update);
-      window.removeEventListener('resize', update);
-    };
-  }, [keyboardSearch, suggestions.length]);
 
   // Update password in Supabase Auth
   const handleUpdatePassword = async (e: React.FormEvent) => {
@@ -543,7 +540,7 @@ export const PesquisaFluxo: React.FC = () => {
       phase,
       surveyStep,
       activeSubTab,
-      searchCodigo,
+      telaInicio,
       clientFound,
       selectedFamilia,
       selectedMarca,
@@ -559,7 +556,7 @@ export const PesquisaFluxo: React.FC = () => {
       gpsData,
     });
   }, [
-    phase, surveyStep, activeSubTab, searchCodigo, clientFound, selectedFamilia, selectedMarca, selectedProdutoId,
+    phase, surveyStep, activeSubTab, telaInicio, clientFound, selectedFamilia, selectedMarca, selectedProdutoId,
     estoque, unidadeMedida, precoUnidade, precoCaixaVarejo, precoCaixaAtacado, observacao, basket, offlineSuccess, gpsData,
   ]);
 
@@ -623,120 +620,6 @@ export const PesquisaFluxo: React.FC = () => {
       },
       options
     );
-  };
-
-  // Client search handler
-  const handleSearchClient = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setSearchError(null);
-    setClientFound(null);
-    setMatchingClients([]);
-    
-    let term = searchCodigo.trim();
-    // Parse out CODE if format is "Name (CODE)"
-    const match = term.match(/\(([^)]+)\)$/);
-    if (match) {
-      term = match[1];
-    }
-    
-    const code = term.toUpperCase();
-
-    if (!code) {
-      setSearchError('Digite o código ou nome do cliente.');
-      return;
-    }
-
-    const searchLocalCache = async () => {
-      try {
-        const list = await getCatalog<Cliente>('clientes');
-        if (!list) {
-          setSearchError('Cliente não encontrado e sem cache local disponível.');
-          return false;
-        }
-        let matches = list.filter(c => c.ativo && zonaPermitida(c.zona, profile?.carteiras) && c.codigo_cliente.toUpperCase() === code);
-        if (matches.length === 0) {
-          const lowerTerm = term.toLowerCase();
-          matches = list.filter(c => c.ativo && zonaPermitida(c.zona, profile?.carteiras) && c.nome_cliente.toLowerCase().includes(lowerTerm));
-        }
-
-        if (matches.length === 0) {
-          setSearchError('Cliente não encontrado (Modo Offline).');
-          return false;
-        }
-
-        if (matches.length === 1) {
-          setClientFound(matches[0]);
-          setSuggestions([]);
-        } else {
-          setMatchingClients(matches);
-          setSuggestions([]);
-        }
-        return true;
-      } catch (err) {
-        console.error('Error searching local cache:', err);
-        setSearchError('Erro ao buscar no cache local.');
-        return false;
-      }
-    };
-
-    if (!navigator.onLine) {
-      await searchLocalCache();
-      return;
-    }
-
-    try {
-      setIsSearching(true);
-      // Try search by exact code first
-      const carteiras = uniqueCarteiras(profile?.carteiras || []);
-      if (carteiras.length === 0) {
-        setSearchError('Nenhuma carteira foi liberada para o seu usuário.');
-        return;
-      }
-      let codeQuery = supabase.from('clientes').select('*').in('zona', carteiras);
-      let { data, error } = await codeQuery.eq('codigo_cliente', code);
-
-      if (error) throw error;
-
-      // Fallback: search by name
-      if (!data || data.length === 0) {
-        const nameQuery = supabase.from('clientes').select('*').in('zona', carteiras);
-        const { data: nameData, error: nameError } = await nameQuery
-          .ilike('nome_cliente', `%${term}%`);
-
-        if (nameError) throw nameError;
-        data = nameData;
-      }
-
-      if (!data || data.length === 0) {
-        if (!(await searchLocalCache())) {
-          setSearchError('Cliente não encontrado.');
-        }
-        return;
-      }
-
-      // Filter active ones
-      const activeMatches = data.filter(c => c.ativo);
-      if (activeMatches.length === 0) {
-        setSearchError('Os clientes correspondentes encontrados estão inativos.');
-        return;
-      }
-
-      if (activeMatches.length === 1) {
-        setClientFound(activeMatches[0] as Cliente);
-        setSuggestions([]);
-      } else {
-        // Multiple matches found!
-        setMatchingClients(activeMatches as Cliente[]);
-        setSuggestions([]);
-      }
-    } catch (err: any) {
-      console.warn('Search failed, trying local cache:', err);
-      if (!(await searchLocalCache())) {
-        setSearchError(`Erro na busca: ${err.message || err}`);
-      }
-    } finally {
-      setIsSearching(false);
-    }
   };
 
   // Step 1: Select Family
@@ -981,11 +864,7 @@ export const PesquisaFluxo: React.FC = () => {
 
   // Reset all states and start again
   const handleReset = () => {
-    setSearchCodigo('');
     setClientFound(null);
-    setMatchingClients([]);
-    setSuggestions([]);
-    setSearchError(null);
     setBasket([]);
     setSelectedFamilia(null);
     setSelectedMarca(null);
@@ -1047,7 +926,13 @@ export const PesquisaFluxo: React.FC = () => {
   }, [startDate, endDate, activeSubTab]);
 
   const openSubTab = (next: typeof activeSubTab) => {
-    if (next === activeSubTab) return;
+    if (next === activeSubTab) {
+      if (next === 'nova' && phase === 'buscar_cliente' && (telaInicio || clientFound)) {
+        setClientFound(null);
+        fecharTelaInicio();
+      }
+      return;
+    }
     const order = ['nova', 'historico', 'pendentes'];
     withViewTransition(() => {
       setMotionDir(order.indexOf(next) > order.indexOf(activeSubTab) ? 'forward' : 'back');
@@ -1062,9 +947,38 @@ export const PesquisaFluxo: React.FC = () => {
     { id: 'pendentes', label: 'Pendentes', icon: <CloudUpload size={22} />, count: pendingCount },
   ] as const;
 
+  const clienteSelecionado = clientFound && (
+    <div className="card animate-fade" style={{ padding: '24px' }}>
+      <h4 className="text-secondary text-xs font-semibold" style={{ letterSpacing: '0.05em', marginBottom: '10px' }}>
+        Cliente Selecionado
+      </h4>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', marginBottom: '20px' }}>
+        <div style={{ fontSize: '1.3rem', fontWeight: '800', lineHeight: 1.25, color: 'var(--text-primary)' }}>{clientFound.nome_cliente}</div>
+        <div className="text-sm text-secondary" style={{ fontWeight: '500' }}>
+          Código: <span className="font-bold text-primary-color" style={{ fontSize: '1rem' }}>{clientFound.codigo_cliente}</span>
+        </div>
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', marginTop: '8px' }}>
+          <span className="badge badge-admin">{clientFound.canal}</span>
+          <span className="badge badge-vendedor">{clientFound.subcanal}</span>
+          {clientFound.zona && <span className="badge">{clientFound.zona}</span>}
+          {clientFound.dia_visita && <span className="badge">{clientFound.dia_visita}</span>}
+          {pesquisadosNoMes.has(clientFound.id) && <span className="badge badge-propria">Pesquisado neste mês</span>}
+        </div>
+      </div>
+      <button onClick={startSurvey} className="btn btn-primary" style={{ height: '50px' }} disabled={loadingSubmit}>
+        {loadingSubmit ? (
+          <>
+            <RefreshCw className="spin" size={18} />
+            Iniciando...
+          </>
+        ) : 'Iniciar pesquisa'}
+      </button>
+    </div>
+  );
+
   return (
     <>
-    <div className={`app-container${keyboardSearch ? ' search-keyboard' : ''}`} style={{ position: 'relative', overflowX: 'clip' }}>
+    <div className="app-container" style={{ position: 'relative', overflowX: 'clip' }}>
       {(loadingSubmit || isSyncing) && (
         <div className="sending-bar" role="status" aria-live="polite" aria-label={syncStatus || 'Enviando dados'} />
       )}
@@ -1093,200 +1007,69 @@ export const PesquisaFluxo: React.FC = () => {
       {activeSubTab === 'nova' && (
         <div className="nova-pesquisa" style={{ position: 'relative', zIndex: 5 }}>
           {/* PHASE 1: SEARCH CUSTOMER */}
-          {phase === 'buscar_cliente' && (
-            <div key="buscar" className={screenClass}>
-              <div className="card client-search-card client-search-dock" style={{ padding: '16px' }}>
-                <h3 className="client-search-title" style={{ fontSize: '1.15rem', marginBottom: '16px', fontWeight: '700' }}>Qual cliente você vai visitar?</h3>
-                {uniqueCarteiras(profile?.carteiras || []).length === 0 && (
-                  <div style={{
-                    marginBottom: '12px',
-                    padding: '12px 14px',
-                    borderRadius: 'var(--border-radius-md)',
-                    backgroundColor: 'var(--warning-light)',
-                    color: 'var(--text-primary)',
-                    fontSize: '0.85rem'
-                  }}>
-                    Nenhuma carteira foi liberada para o seu usuário. Peça ao administrador para marcar as zonas que você atende.
-                  </div>
-                )}
-                <form onSubmit={handleSearchClient} style={{ display: 'flex', gap: '10px' }}>
-                  <div ref={searchDockRef} style={{ position: 'relative', flex: 1 }}>
-                    <Search size={18} color="var(--primary)" style={{ position: 'absolute', left: '14px', top: '24px', transform: 'translateY(-50%)' }} />
-                    <input
-                      type="text"
-                      className="input-field"
-                      placeholder="Nome ou código"
-                      value={searchCodigo}
-                      onChange={(e) => {
-                        setSearchCodigo(e.target.value);
-                        if (clientFound) setClientFound(null);
-                      }}
-                      onFocus={() => {
-                        if (searchBlurTimer.current) window.clearTimeout(searchBlurTimer.current);
-                        setSearchFocused(true);
-                      }}
-                      onBlur={() => {
-                        searchBlurTimer.current = window.setTimeout(() => setSearchFocused(false), 180);
-                      }}
-                      disabled={isSearching}
-                      style={{ paddingLeft: '44px', height: '48px' }}
-                      autoComplete="off"
-                      enterKeyHint="search"
-                    />
-                  </div>
-                  <button 
-                    type="submit" 
-                    className="btn btn-primary" 
-                    style={{ width: 'auto', minHeight: '48px', padding: '0 22px' }}
-                    disabled={isSearching}
-                  >
-                    {isSearching ? <RefreshCw className="spin" size={18} /> : 'Buscar'}
-                  </button>
-                </form>
-
-                {suggestions.length > 0 && (
-                  <div
-                    className="client-suggest-list"
-                    style={{
-                      marginTop: '8px',
-                      borderRadius: 'var(--border-radius-md)',
-                      border: '1px solid var(--border-color)'
-                    }}
-                  >
-                    {suggestions.map((c) => (
-                      <div
-                        key={c.id}
-                        onPointerDown={(event) => event.preventDefault()}
-                        onClick={() => {
-                          setClientFound(c);
-                          setSearchCodigo(`${c.nome_cliente} (${c.codigo_cliente})`);
-                          setSuggestions([]);
-                          setSearchError(null);
-                          setSearchFocused(false);
-                        }}
-                        className="suggestion-item"
-                        style={{
-                          padding: '12px 14px',
-                          borderBottom: '1px solid var(--border-color)',
-                          cursor: 'pointer',
-                          textAlign: 'left'
-                        }}
-                      >
-                        <div style={{ fontWeight: '700', fontSize: '0.95rem', color: 'var(--text-primary)' }}>{c.nome_cliente}</div>
-                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '6px', gap: '8px' }}>
-                          <span style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', fontWeight: '500' }}>Cód: {c.codigo_cliente}</span>
-                          <div style={{ display: 'flex', gap: '6px', flexShrink: 0 }}>
-                            <span className="badge badge-admin" style={{ fontSize: '0.6rem', padding: '1px 6px' }}>{c.canal}</span>
-                            <span className="badge badge-vendedor" style={{ fontSize: '0.6rem', padding: '1px 6px' }}>{c.subcanal}</span>
-                                {c.zona && <span className="badge" style={{ fontSize: '0.6rem', padding: '1px 6px' }}>{c.zona}</span>}
-                          </div>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-
-                {searchError && (
-                  <div style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: '10px',
-                    color: 'var(--danger)',
-                    fontSize: '0.875rem',
-                    marginTop: '16px',
-                    backgroundColor: 'var(--danger-light)',
-                    padding: '12px 14px',
-                    borderRadius: 'var(--border-radius-md)',
-                    border: 'none'
-                  }}>
-                    <ShieldAlert size={18} style={{ flexShrink: 0 }} />
-                    <span style={{ fontWeight: '500' }}>{searchError}</span>
-                  </div>
-                )}
-              </div>
-
-              {/* Multiple Matching Clients */}
-              {matchingClients.length > 1 && (
-                <div className="card animate-fade" style={{ padding: '20px' }}>
-                  <h4 className="text-secondary text-xs font-semibold" style={{ letterSpacing: '0.05em', marginBottom: '8px', textAlign: 'left' }}>
-                    Clientes Encontrados ({matchingClients.length})
-                  </h4>
-                  <p className="text-secondary text-xs" style={{ marginBottom: '16px', textAlign: 'left', lineHeight: '1.5' }}>
-                    Código associado a múltiplos canais. Escolha o estabelecimento correto abaixo:
-                  </p>
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-                    {matchingClients.map((c) => (
-                      <button
-                        key={c.id}
-                        onClick={() => {
-                          if (!c.ativo) {
-                            toast.error('Este cliente está inativo no sistema.');
-                          } else {
-                            setClientFound(c);
-                            setMatchingClients([]);
-                          }
-                        }}
-                        className="btn btn-secondary"
-                        style={{
-                          display: 'flex',
-                          flexDirection: 'column',
-                          alignItems: 'flex-start',
-                          justifyContent: 'center',
-                          padding: '14px 18px',
-                          height: 'auto',
-                          minHeight: 'auto',
-                          opacity: c.ativo ? 1 : 0.55,
-                          border: '1px solid var(--border-color)',
-                          backgroundColor: 'var(--bg-secondary)',
-                          textAlign: 'left'
-                        }}
-                      >
-                        <div className="font-bold text-sm" style={{ color: 'var(--text-primary)' }}>{c.nome_cliente}</div>
-                        <div style={{ display: 'flex', gap: '6px', marginTop: '8px' }}>
-                          <span className="badge badge-admin" style={{ fontSize: '0.65rem' }}>{c.canal}</span>
-                          <span className="badge badge-vendedor" style={{ fontSize: '0.65rem' }}>{c.subcanal}</span>
-                          {!c.ativo && <span className="badge badge-concorrente" style={{ fontSize: '0.65rem' }}>Inativo</span>}
-                        </div>
-                      </button>
-                    ))}
-                  </div>
-                </div>
+          {phase === 'buscar_cliente' && telaInicio !== null && (
+            <div key={clientFound ? 'cliente' : telaInicio} className={screenClass}>
+              {clientFound ? (
+                <>
+                  <TelaTopo titulo="Cliente" onVoltar={soltarCliente} />
+                  {clienteSelecionado}
+                </>
+              ) : telaInicio === 'dia' ? (
+                <ClientesLista
+                  titulo="Clientes do Dia"
+                  detalhe={diaAgenda ? `${diaAgenda.nome} · ${contarFeitos(clientesDoDia)} de ${clientesDoDia.length} pesquisados no mês` : nomeDoDia(hoje)}
+                  clientes={clientesDoDia}
+                  pesquisados={pesquisadosNoMes}
+                  vazio={diaAgenda ? `Nenhum cliente da sua carteira está em ${diaAgenda.nome}.` : 'O administrador ainda não informou se estamos na semana 1 ou 2.'}
+                  onEscolher={escolherCliente}
+                  onVoltar={fecharTelaInicio}
+                />
+              ) : telaInicio === 'carteira' ? (
+                <ClientesLista
+                  titulo="Carteira completa"
+                  detalhe={`${contarFeitos(carteira)} de ${carteira.length} pesquisados no mês`}
+                  clientes={carteira}
+                  pesquisados={pesquisadosNoMes}
+                  vazio="Nenhum cliente na sua carteira."
+                  onEscolher={escolherCliente}
+                  onVoltar={fecharTelaInicio}
+                />
+              ) : (
+                <Suspense fallback={<SkeletonList rows={4} />}>
+                  {telaInicio === 'mensagens' && profile && (
+                    <Mensagens usuarioId={profile.id} caixa={caixa} abrirId={responderId} onVoltar={fecharTelaInicio} />
+                  )}
+                  {telaInicio === 'resumo' && profile && (
+                    <ResumoMes usuarioId={profile.id} carteiraAtual={carteira.length} pendentes={pendingList} onVoltar={fecharTelaInicio} />
+                  )}
+                </Suspense>
               )}
+            </div>
+          )}
 
-              {/* Client Details Found */}
-              {clientFound && (
-                <div className="card animate-fade" style={{ padding: '24px' }}>
-                  <h4 className="text-secondary text-xs font-semibold" style={{ letterSpacing: '0.05em', marginBottom: '10px' }}>
-                    Cliente Selecionado
-                  </h4>
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', marginBottom: '20px' }}>
-                    <div style={{ fontSize: '1.3rem', fontWeight: '800', lineHeight: 1.25, color: 'var(--text-primary)' }}>{clientFound.nome_cliente}</div>
-                    <div className="text-sm text-secondary" style={{ fontWeight: '500' }}>
-                      Código: <span className="font-bold text-primary-color" style={{ fontSize: '1rem' }}>{clientFound.codigo_cliente}</span>
-                    </div>
-                    <div style={{ display: 'flex', gap: '8px', marginTop: '8px' }}>
-                      <span className="badge badge-admin">{clientFound.canal}</span>
-                      <span className="badge badge-vendedor">{clientFound.subcanal}</span>
-                      {clientFound.zona && <span className="badge">{clientFound.zona}</span>}
-                    </div>
-                  </div>
-                  <button 
-                    onClick={startSurvey} 
-                    className="btn btn-primary" 
-                    style={{ 
-                      
-                      height: '50px'
-                    }} 
-                    disabled={loadingSubmit}
-                  >
-                    {loadingSubmit ? (
-                      <>
-                        <RefreshCw className="spin" size={18} />
-                        Iniciando...
-                      </>
-                    ) : 'Iniciar pesquisa'}
-                  </button>
-                </div>
+          {phase === 'buscar_cliente' && telaInicio === null && (
+            <div key="buscar" className={screenClass}>
+              {clientFound ? (
+                <>
+                  <TelaTopo titulo="Cliente" onVoltar={soltarCliente} />
+                  {clienteSelecionado}
+                </>
+              ) : (
+                <>
+                  <InicioVendedor
+                    carregando={!clientesSalvos || visitasSalvas === undefined}
+                    carteira={{ total: carteira.length, feitos: contarFeitos(carteira) }}
+                    dia={{ total: clientesDoDia.length, feitos: contarFeitos(clientesDoDia) }}
+                    nomeDia={diaAgenda?.nome ?? nomeDoDia(hoje)}
+                    semanaDefinida={diaAgenda !== null}
+                    nomeMes={nomeDoMes(mesAtual)}
+                    naoLidas={caixa.naoLidas.length}
+                    onAbrir={abrirTelaInicio}
+                  />
+                  {uniqueCarteiras(profile?.carteiras || []).length === 0 && (
+                    <p className="notice">Nenhuma carteira foi liberada para o seu usuário. Peça ao administrador para marcar as zonas que você atende.</p>
+                  )}
+                </>
               )}
             </div>
           )}
@@ -2160,8 +1943,17 @@ export const PesquisaFluxo: React.FC = () => {
       )}
 
     </div>
-    {!keyboardSearch && (
-      <nav className="bottom-nav" aria-label="Seções">
+    {avisoAberto && (
+      <AvisoAdm
+        key={avisoAberto.id}
+        mensagem={avisoAberto}
+        restantes={avisosParaAbrir.length - 1}
+        onLida={() => caixa.marcarLida(avisoAberto.id)}
+        onResponder={() => responderAviso(avisoAberto.id)}
+        onAdiar={() => setAvisosAdiados((ids) => [...ids, avisoAberto.id])}
+      />
+    )}
+    <nav className="bottom-nav" aria-label="Seções">
         {navItems.map((item) => (
           <button
             key={item.id}
@@ -2177,8 +1969,7 @@ export const PesquisaFluxo: React.FC = () => {
             {item.label}
           </button>
         ))}
-      </nav>
-    )}
+    </nav>
     </>
   );
 };

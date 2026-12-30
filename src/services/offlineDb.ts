@@ -1,9 +1,12 @@
 import Dexie, { type Table } from 'dexie';
 
-export type CatalogKey = 'familias' | 'marcas' | 'produtos' | 'clientes';
+export type CatalogKey =
+  | 'familias' | 'marcas' | 'produtos' | 'clientes'
+  | 'semana' | 'visitasMes' | `resumo:${string}`;
 
 export interface PendingSurveyItem {
   produto_id: string;
+  produto_nome?: string;
   estoque: number;
   unidade_medida: string;
   preco_unidade: number | null;
@@ -129,6 +132,11 @@ export async function getCatalog<T>(key: CatalogKey): Promise<T[] | null> {
   const record = await offlineDb.catalogs.get(key);
   if (!record) return null;
   return record.data as T[];
+}
+
+/** Para useLiveQuery: lê direto do Dexie, sem esperar nada antes, senão a tela não é avisada das mudanças. */
+export function queryCatalog<T>(key: CatalogKey): Promise<T[] | null> {
+  return offlineDb.catalogs.get(key).then((record) => (record ? record.data as T[] : null));
 }
 
 export async function saveCatalog<T>(key: CatalogKey, data: T[]): Promise<void> {
