@@ -571,6 +571,12 @@ select.input-field {
   gap: 6px;
 }
 
+.canal-checks {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
 .carteira-option {
   display: flex;
   align-items: center;

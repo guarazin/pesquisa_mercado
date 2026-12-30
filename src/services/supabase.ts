@@ -48,6 +48,29 @@ export const zonaPermitida = (
   return allowed.has(normalizeCarteira(zona).toLowerCase());
 };
 
+export const canaisDoPerfil = (canal?: string | null): string[] => {
+  const seen = new Set<string>();
+  const canais: string[] = [];
+  for (const parte of (canal || '').split(',')) {
+    const clean = parte.trim();
+    const key = clean.toLowerCase();
+    if (!clean || seen.has(key)) continue;
+    seen.add(key);
+    canais.push(clean);
+  }
+  return canais;
+};
+
+export const juntarCanais = (canais: string[]): string => {
+  const escolhidos = canaisDoPerfil(canais.join(','));
+  return SELLER_CHANNELS.filter((canal) => escolhidos.some((item) => mesmoCanal(item, canal))).join(', ');
+};
+
+export const perfilTemCanal = (canaisSalvos?: string | null, canal?: string | null): boolean => {
+  if (!canal) return false;
+  return canaisDoPerfil(canaisSalvos).some((item) => mesmoCanal(item, canal));
+};
+
 export const mesmoCanal = (left?: string | null, right?: string | null): boolean => {
   const a = (left || '').trim().toLowerCase();
   const b = (right || '').trim().toLowerCase();
@@ -65,6 +88,11 @@ export const clienteDoCanal = (
   if (!canal) return false;
   return mesmoCanal(client.canal, canal) || mesmoCanal(client.subcanal, canal);
 };
+
+export const clienteDosCanais = (
+  client: { canal?: string | null; subcanal?: string | null },
+  canaisSalvos?: string | null
+): boolean => canaisDoPerfil(canaisSalvos).some((canal) => clienteDoCanal(client, canal));
 
 export const getMatchingSubcanais = (sellerCanal: string): string[] => {
   if (!sellerCanal) return [];

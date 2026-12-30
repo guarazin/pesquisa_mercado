@@ -41,3 +41,15 @@ export async function findUsuarioRepetido(username: string) {
   if (error) throw error;
   return data?.[0] || null;
 }
+
+export async function findGerenteRepetido(username: string, nome: string, ignoreId?: string) {
+  const login = username.trim().toLowerCase();
+  const { data, error } = await supabase
+    .from('perfis')
+    .select('id, username, nome, regra')
+    .eq('regra', 'Gerente')
+    .eq('username', login)
+    .limit(5);
+  if (error) throw error;
+  return (data || []).find((row) => row.id !== ignoreId && sameName(row.nome, nome)) || null;
+}

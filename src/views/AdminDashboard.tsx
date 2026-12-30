@@ -1,9 +1,9 @@
 import React, { useState, useEffect } from 'react';
 import { keepPreviousData, QueryClient, QueryClientProvider, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useAuth, type UserRole } from '../context/AuthContext';
-import { supabase, SELLER_CHANNELS, mesmoCanal, normalizeCarteira, uniqueCarteiras } from '../services/supabase';
+import { supabase, SELLER_CHANNELS, canaisDoPerfil, juntarCanais, mesmoCanal, normalizeCarteira, perfilTemCanal, uniqueCarteiras } from '../services/supabase';
 import { fetchPanelClientes, fetchPanelFamilias, fetchPanelMarcas, fetchPanelPesquisas, fetchPanelProdutos, fetchPanelUsers, fetchPanelZonas } from '../services/adminQueries';
-import { findClienteRepetido, findProdutoRepetido, findUsuarioRepetido, isDuplicateKey } from '../services/duplicates';
+import { findClienteRepetido, findGerenteRepetido, findProdutoRepetido, findUsuarioRepetido, isDuplicateKey } from '../services/duplicates';
 import { toast } from 'sonner';
 import { CarteiraPicker } from '../components/CarteiraPicker';
 import { SkeletonList } from '../components/SkeletonList';
@@ -78,6 +78,29 @@ type AdminDraft = {
 
 function asText(value: unknown, fallback = '') {
   return typeof value === 'string' ? value : fallback;
+}
+
+function CanaisDoGerente({ value, onChange }: { value: string; onChange: (next: string) => void }) {
+  const selected = canaisDoPerfil(value);
+  const marcado = (canal: string) => selected.some((item) => mesmoCanal(item, canal));
+  const toggle = (canal: string) => {
+    const next = marcado(canal) ? selected.filter((item) => !mesmoCanal(item, canal)) : [...selected, canal];
+    onChange(juntarCanais(next));
+  };
+  return (
+    <div className="canal-checks">
+      {SELLER_CHANNELS.map((canal) => (
+        <label key={canal} className={`carteira-option${marcado(canal) ? ' is-selected' : ''}`}>
+          <input type="checkbox" checked={marcado(canal)} onChange={() => toggle(canal)} />
+          <span>{canal}</span>
+        </label>
+      ))}
+    </div>
+  );
+}
+
+function gerentesDoCanal(users: Array<{ id: string; nome?: string; regra: string; canal?: string | null }>, canal: string, ignoreId?: string) {
+  return users.filter((user) => user.regra === 'Gerente' && user.id !== ignoreId && perfilTemCanal(user.canal, canal));
 }
 
 function asTab(value: unknown): TabType {
@@ -522,6 +545,20 @@ const AdminDashboardScreen: React.FC = () => {
   }, [searchQuery, activeTab]);
 
   useEffect(() => {
+    if (userRegra !== 'Vendedor' || !userCanal) return;
+    const matches = gerentesDoCanal(usersQuery.data ?? [], userCanal);
+    if (matches.length === 1) setUserGerenteId(matches[0].id);
+    else if (!matches.some((item) => item.id === userGerenteId)) setUserGerenteId('');
+  }, [userRegra, userCanal, usersQuery.data, userGerenteId]);
+
+  useEffect(() => {
+    if (editField2 !== 'Vendedor' || !editUserCanal || editingItem?.type !== 'usuarios') return;
+    const matches = gerentesDoCanal(usersQuery.data ?? [], editUserCanal, editingItem.data.id);
+    if (matches.length === 1) setEditUserGerenteId(matches[0].id);
+    else if (!matches.some((item) => item.id === editUserGerenteId)) setEditUserGerenteId('');
+  }, [editField2, editUserCanal, usersQuery.data, editUserGerenteId, editingItem]);
+
+  useEffect(() => {
     if (!pesquisasQuery.error) return;
     const message = pesquisasQuery.error instanceof Error ? pesquisasQuery.error.message : 'falha ao consultar';
     toast.error(`Erro ao carregar pesquisas: ${message}`);
@@ -539,8 +576,12 @@ const AdminDashboardScreen: React.FC = () => {
       triggerNotification('error', 'A senha deve ter no mínimo 6 caracteres.');
       return;
     }
-    if ((userRegra === 'Vendedor' || userRegra === 'Gerente') && !userCanal.trim()) {
+    if (userRegra === 'Vendedor' && !userCanal.trim()) {
       triggerNotification('error', 'Selecione o canal.');
+      return;
+    }
+    if (userRegra === 'Gerente' && canaisDoPerfil(userCanal).length === 0) {
+      triggerNotification('error', 'Selecione pelo menos um canal.');
       return;
     }
 
@@ -548,11 +589,15 @@ const AdminDashboardScreen: React.FC = () => {
       setLoading(true);
 
       const targetUsername = userUsername.trim().toLowerCase();
-      if (userRegra === 'Vendedor') {
-        const repetido = await findUsuarioRepetido(targetUsername);
-        if (repetido) {
-          const quem = repetido.regra === 'Vendedor' ? 'vendedor' : 'usuário';
-          throw new Error(`Já existe um ${quem} com o login @${targetUsername}.`);
+      const repetido = await findUsuarioRepetido(targetUsername);
+      if (repetido) {
+        const quem = repetido.regra === 'Vendedor' ? 'vendedor' : repetido.regra === 'Gerente' ? 'gerente' : repetido.regra === 'Administrador' ? 'administrador' : 'usuário';
+        throw new Error(`Já existe um ${quem} com o login @${targetUsername}.`);
+      }
+      if (userRegra === 'Gerente') {
+        const gerenteRepetido = await findGerenteRepetido(targetUsername, userNome);
+        if (gerenteRepetido) {
+          throw new Error(`Já existe o gerente "${gerenteRepetido.nome}" com o código @${targetUsername}.`);
         }
       }
       const { error } = await supabase.rpc('criar_usuario', {
@@ -811,10 +856,21 @@ const AdminDashboardScreen: React.FC = () => {
 
     try {
       if (editingItem.type === 'usuarios') {
-        if ((editField2 === 'Vendedor' || editField2 === 'Gerente') && !editUserCanal.trim()) {
+        if (editField2 === 'Vendedor' && !editUserCanal.trim()) {
           triggerNotification('error', 'Selecione o canal.');
           setLoading(false);
           return;
+        }
+        if (editField2 === 'Gerente' && canaisDoPerfil(editUserCanal).length === 0) {
+          triggerNotification('error', 'Selecione pelo menos um canal.');
+          setLoading(false);
+          return;
+        }
+        if (editField2 === 'Gerente') {
+          const gerenteRepetido = await findGerenteRepetido(editingItem.data.username, editName, editingItem.data.id);
+          if (gerenteRepetido) {
+            throw new Error(`Já existe o gerente "${gerenteRepetido.nome}" com o código @${editingItem.data.username}.`);
+          }
         }
         const { error } = await supabase.rpc('editar_usuario', {
           p_user_id: editingItem.data.id,
@@ -1333,7 +1389,7 @@ const AdminDashboardScreen: React.FC = () => {
   ].filter((tab) => tab.visible);
 
   const activeFilters = [filterVendedor, filterCliente, filterCanal, filterSubcanal, filterFamilia, filterMarca, filterProduto].filter(Boolean).length;
-  const roleLabel = [profile?.regra, profile?.canal].filter(Boolean).join(', ');
+  const roleLabel = [profile?.regra, canaisDoPerfil(profile?.canal).join(', ')].filter(Boolean).join(', ');
 
   return (
     <div className="admin-layout">
@@ -1726,14 +1782,18 @@ const AdminDashboardScreen: React.FC = () => {
                 <select 
                   className="input-field" 
                   value={userRegra} 
-                  onChange={e => setUserRegra(e.target.value as UserRole)}
+                  onChange={e => {
+                    setUserRegra(e.target.value as UserRole);
+                    setUserCanal('');
+                    setUserGerenteId('');
+                  }}
                 >
                   <option value="Vendedor">Vendedor (Realiza Pesquisas)</option>
                   <option value="Gerente">Gerente (Acompanha Equipe)</option>
                   <option value="Administrador">Administrador (Acesso Total)</option>
                 </select>
               </div>
-                  {(userRegra === 'Vendedor' || userRegra === 'Gerente') && (
+                  {userRegra === 'Vendedor' && (
                 <div className="form-group animate-fade">
                   <label className="form-label">Canal</label>
                   <select
@@ -1752,6 +1812,12 @@ const AdminDashboardScreen: React.FC = () => {
                   </select>
                 </div>
               )}
+                  {userRegra === 'Gerente' && (
+                <div className="form-group animate-fade">
+                  <label className="form-label">Canais</label>
+                  <CanaisDoGerente value={userCanal} onChange={setUserCanal} />
+                </div>
+              )}
                   {userRegra === 'Vendedor' && (
                 <div className="animate-fade" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
                   <CarteiraPicker selected={userCarteiras} options={zonaOptions} onChange={setUserCarteiras} />
@@ -1762,8 +1828,8 @@ const AdminDashboardScreen: React.FC = () => {
                     value={userGerenteId}
                     onChange={e => setUserGerenteId(e.target.value)}
                   >
-                    <option value="">Sem Gerente</option>
-                    {usersList.filter(u => u.regra === 'Gerente' && (!userCanal || mesmoCanal(u.canal, userCanal))).map(u => (
+                    <option value="">{userCanal && gerentesDoCanal(usersList, userCanal).length === 0 ? 'Nenhum gerente neste canal' : 'Sem Gerente'}</option>
+                    {gerentesDoCanal(usersList, userCanal).map(u => (
                       <option key={u.id} value={u.id}>{u.nome}</option>
                     ))}
                   </select>
@@ -1779,7 +1845,7 @@ const AdminDashboardScreen: React.FC = () => {
 
           <div className="card">
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
-              <h3 style={{ fontSize: '1.1rem' }}>{profile?.regra === 'Gerente' ? `Vendedores de ${profile.canal || 'seu canal'}` : 'Usuários Cadastrados'}</h3>
+              <h3 style={{ fontSize: '1.1rem' }}>{profile?.regra === 'Gerente' ? `Vendedores de ${canaisDoPerfil(profile.canal).join(', ') || 'seus canais'}` : 'Usuários Cadastrados'}</h3>
               <button onClick={loadUsers} className="icon-action" aria-label="Atualizar">
                 <RefreshCw size={16} />
               </button>
@@ -1805,7 +1871,7 @@ const AdminDashboardScreen: React.FC = () => {
                   // Mapped channels (subchannels/regions) to show as badges
                   let displayCanais: string[] = [];
                   if ((u.regra === 'Vendedor' || u.regra === 'Gerente') && u.canal) {
-                    displayCanais = [u.canal];
+                    displayCanais = canaisDoPerfil(u.canal);
                   }
 
                   return (
@@ -1814,7 +1880,7 @@ const AdminDashboardScreen: React.FC = () => {
                         <div className="font-semibold text-sm">{u.nome}</div>
                         <div className="text-xs text-secondary">
                           Login: @{u.username}
-                          {(u.regra === 'Vendedor' || u.regra === 'Gerente') && u.canal && ` • Canal: ${u.canal}`}
+                          {(u.regra === 'Vendedor' || u.regra === 'Gerente') && u.canal && ` • Canal: ${canaisDoPerfil(u.canal).join(', ')}`}
                           {u.regra === 'Vendedor' && (
                             <>
                               {Array.isArray(u.carteiras) && u.carteiras.length > 0 && ` • Carteiras: ${u.carteiras.join(', ')}`}
@@ -2379,14 +2445,18 @@ const AdminDashboardScreen: React.FC = () => {
                   </div>
                   <div className="form-group">
                     <label className="form-label">Função</label>
-                    <select className="input-field" value={editField2} onChange={e => setEditField2(e.target.value)}>
+                    <select className="input-field" value={editField2} onChange={e => {
+                      setEditField2(e.target.value);
+                      setEditUserCanal('');
+                      setEditUserGerenteId('');
+                    }}>
                       <option value="Vendedor">Vendedor</option>
                       <option value="Gerente">Gerente</option>
                       <option value="Administrador">Administrador</option>
                     </select>
                   </div>
 
-                  {(editField2 === 'Vendedor' || editField2 === 'Gerente') && (
+                  {editField2 === 'Vendedor' && (
                     <div className="form-group">
                       <label className="form-label">Canal</label>
                       <select
@@ -2405,6 +2475,12 @@ const AdminDashboardScreen: React.FC = () => {
                       </select>
                     </div>
                   )}
+                  {editField2 === 'Gerente' && (
+                    <div className="form-group">
+                      <label className="form-label">Canais</label>
+                      <CanaisDoGerente value={editUserCanal} onChange={setEditUserCanal} />
+                    </div>
+                  )}
                   {editField2 === 'Vendedor' && (
                     <>
                       <CarteiraPicker selected={editUserCarteiras} options={zonaOptions} onChange={setEditUserCarteiras} />
@@ -2415,9 +2491,9 @@ const AdminDashboardScreen: React.FC = () => {
                           value={editUserGerenteId}
                           onChange={e => setEditUserGerenteId(e.target.value)}
                         >
-                          <option value="">Sem Gerente</option>
-                          {usersList.filter(u => u.regra === 'Gerente' && u.id !== editingItem.data.id && (!editUserCanal || mesmoCanal(u.canal, editUserCanal))).map(u => (
-                            <option key={u.id} value={u.id}>{u.nome} ({u.canal || 'sem canal'})</option>
+                          <option value="">{editUserCanal && gerentesDoCanal(usersList, editUserCanal, editingItem.data.id).length === 0 ? 'Nenhum gerente neste canal' : 'Sem Gerente'}</option>
+                          {gerentesDoCanal(usersList, editUserCanal, editingItem.data.id).map(u => (
+                            <option key={u.id} value={u.id}>{u.nome} ({canaisDoPerfil(u.canal).join(', ') || 'sem canal'})</option>
                           ))}
                         </select>
                       </div>

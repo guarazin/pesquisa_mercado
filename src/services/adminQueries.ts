@@ -1,4 +1,4 @@
-import { supabase, clienteDoCanal, getMatchingSubcanais, mesmoCanal, uniqueCarteiras } from './supabase';
+import { supabase, canaisDoPerfil, clienteDosCanais, getMatchingSubcanais, perfilTemCanal, uniqueCarteiras } from './supabase';
 
 export interface PanelScope {
   regra?: string | null;
@@ -20,7 +20,7 @@ export async function fetchPanelUsers(scope: PanelScope): Promise<any[]> {
   fail(error);
   const rows = data || [];
   return scope.regra === 'Gerente'
-    ? rows.filter((user) => mesmoCanal(user.canal, scope.canal))
+    ? rows.filter((user) => perfilTemCanal(scope.canal, user.canal))
     : rows;
 }
 
@@ -32,7 +32,7 @@ export async function fetchPanelClientes(scope: PanelScope, searchVal?: string):
     .select('id, codigo_cliente, nome_cliente, canal, subcanal, zona, ativo, criado_por, criado_em');
 
   if (scope.regra === 'Gerente' && scope.canal) {
-    const alternativas = Array.from(new Set([scope.canal, ...getMatchingSubcanais(scope.canal)]));
+    const alternativas = Array.from(new Set(canaisDoPerfil(scope.canal).flatMap((canal) => [canal, ...getMatchingSubcanais(canal)])));
     const quoted = alternativas.map((item) => `"${item.replace(/"/g, '')}"`);
     query = query.or(quoted.flatMap((item) => [`canal.ilike.${item}`, `subcanal.ilike.${item}`]).join(','));
   }
@@ -45,7 +45,7 @@ export async function fetchPanelClientes(scope: PanelScope, searchVal?: string):
   const { data, error } = await query.order('nome_cliente').limit(term ? 100 : 1000);
   fail(error);
   const rows = data || [];
-  return scope.regra === 'Gerente' ? rows.filter((client) => clienteDoCanal(client, scope.canal)) : rows;
+  return scope.regra === 'Gerente' ? rows.filter((client) => clienteDosCanais(client, scope.canal)) : rows;
 }
 
 export async function fetchPanelFamilias(): Promise<any[]> {
@@ -112,7 +112,7 @@ export async function fetchPanelPesquisas(scope: PanelScope, startDate: string, 
       .select('id, canal')
       .eq('regra', 'Vendedor');
     if (teamError) throw new Error(teamError.message);
-    const teamIds = (teamData || []).filter((user) => mesmoCanal(user.canal, scope.canal)).map((user) => user.id);
+    const teamIds = (teamData || []).filter((user) => perfilTemCanal(scope.canal, user.canal)).map((user) => user.id);
     if (teamIds.length === 0) return [];
     query = query.in('usuario_id', teamIds);
   }
