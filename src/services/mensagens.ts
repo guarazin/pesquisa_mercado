@@ -14,6 +14,8 @@ export interface Mensagem {
   destinatario_nome: string;
   texto: string;
   resposta_a: string | null;
+  envio_id: string | null;
+  envio_para: string | null;
   criada_em: string;
   lida_em: string | null;
 }
@@ -88,10 +90,10 @@ export function useMensagens(usuarioId?: string) {
       await enviarLidas();
       const { data, error } = await supabase
         .from('mensagens')
-        .select('id, remetente_id, remetente_nome, remetente_regra, destinatario_id, destinatario_nome, texto, resposta_a, criada_em, lida_em')
+        .select('id, remetente_id, remetente_nome, remetente_regra, destinatario_id, destinatario_nome, texto, resposta_a, envio_id, envio_para, criada_em, lida_em')
         .or(`remetente_id.eq.${usuarioId},destinatario_id.eq.${usuarioId}`)
         .order('criada_em', { ascending: false })
-        .limit(200);
+        .limit(1000);
       if (error) throw error;
       if (dadosRef.current.usuarioId !== usuarioId) return;
       const { lidas } = dadosRef.current;
@@ -153,6 +155,21 @@ export function useMensagens(usuarioId?: string) {
     void atualizar();
   }, [atualizar]);
 
+  const enviarVarios = useCallback(async (destinatarioIds: string[], texto: string, para: string) => {
+    const ids = Array.from(new Set(destinatarioIds));
+    if (ids.length === 0) throw new Error('Nenhum destinatário.');
+    const envioId = ids.length > 1 ? crypto.randomUUID() : null;
+    const { error } = await supabase.from('mensagens').insert(ids.map((destinatarioId) => ({
+      destinatario_id: destinatarioId,
+      texto: texto.trim(),
+      resposta_a: null,
+      envio_id: envioId,
+      envio_para: envioId ? para : null,
+    })));
+    if (error) throw new Error(error.message);
+    void atualizar();
+  }, [atualizar]);
+
   return useMemo(() => {
     const recebidas = dados.mensagens.filter((item) => item.destinatario_id === usuarioId);
     return {
@@ -165,6 +182,7 @@ export function useMensagens(usuarioId?: string) {
       atualizar,
       marcarLida,
       enviar,
+      enviarVarios,
     };
-  }, [dados, usuarioId, carregou, erro, atualizar, marcarLida, enviar]);
+  }, [dados, usuarioId, carregou, erro, atualizar, marcarLida, enviar, enviarVarios]);
 }

@@ -1491,7 +1491,7 @@ const AdminDashboardScreen: React.FC = () => {
 
         <div className="admin-content">
 
-          {activeTab === 'mensagens' && profile && <Mensagens usuarioId={profile.id} caixa={caixa} />}
+          {activeTab === 'mensagens' && profile && <Mensagens usuarioId={profile.id} caixa={caixa} regra={profile.regra} canal={profile.canal} />}
 
           {activeTab === 'configuracoes' && profile?.regra === 'Administrador' && <Configuracoes nome={profile.nome} />}
 
